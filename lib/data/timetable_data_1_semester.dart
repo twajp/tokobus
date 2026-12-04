@@ -572,6 +572,8 @@ Map timetableDataSemester() {
       'special_pdf': {
         DateTime(2026, 10, 24): 'https://waseda.box.com/s/d7nulf1dz720e2pm7astnvefpb53th97',
         DateTime(2026, 10, 25): 'https://waseda.box.com/s/q7ltcrypafrd9qlsh4b61wn7c4a4dkfw',
+        DateTime(2026, 12, 12): 'https://waseda.box.com/s/bj0vc9o8clghwru46ce23af2v2iffryk',
+        DateTime(2026, 12, 13): 'https://waseda.box.com/s/bj0vc9o8clghwru46ce23af2v2iffryk',
       },
     },
   };
