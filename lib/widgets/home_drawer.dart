@@ -15,8 +15,8 @@ class _HomeDrawerState extends State<HomeDrawer> {
   @override
   Widget build(BuildContext context) {
     final String weekdaysTimetableName = widget.timetable['fullTables']['stationCampusWeekdays']['dayOfWeek'] + 'ダイヤ';
-    final String saturdaysTimetableName = widget.timetable['fullTables']['stationCampusSaturdays']['dayOfWeek'] + 'ダイヤ';
-    final String sundaysHolidaysTimetableName = widget.timetable['fullTables']['stationCampusSundaysHolidays']['dayOfWeek'] + 'ダイヤ';
+    final String saturdaysTimetableName = widget.timetable['fullTables'].containsKey('stationCampusSaturdays') ? widget.timetable['fullTables']['stationCampusSaturdays']['dayOfWeek'] + 'ダイヤ' : '';
+    final String sundaysHolidaysTimetableName = widget.timetable['fullTables'].containsKey('stationCampusSundaysHolidays') ? widget.timetable['fullTables']['stationCampusSundaysHolidays']['dayOfWeek'] + 'ダイヤ' : '';
     String specialTimetableName;
     if (widget.timetable['fullTables'].containsKey('stationCampusSpecial')) {
       specialTimetableName = widget.timetable['fullTables']['stationCampusSpecial']['dayOfWeek'] + 'ダイヤ';
@@ -157,110 +157,114 @@ class _HomeDrawerState extends State<HomeDrawer> {
                         ],
                       ),
                     },
-                    ExpansionTile(
-                      title: Text(saturdaysTimetableName),
-                      leading: const Icon(Icons.weekend),
-                      textColor: Theme.of(context).colorScheme.onSurface,
-                      iconColor: Theme.of(context).colorScheme.onSurface,
-                      collapsedTextColor: Theme.of(context).colorScheme.onSurface,
-                      collapsedIconColor: Theme.of(context).colorScheme.onSurface,
-                      children: [
-                        ListTile(
-                          title: Text(widget.timetable['tableInfo'][0]['title']),
-                          leading: const Icon(Icons.weekend),
-                          iconColor: Colors.transparent,
-                          onTap: () {
-                            Navigator.push(
-                              context,
-                              MaterialPageRoute(
-                                builder: (context) => FullTimetablePage(tableName: 'stationCampusSaturdays', timetable: widget.timetable, deviceHeight: widget.height, deviceWidth: widget.width),
-                                fullscreenDialog: true,
-                              ),
-                            );
-                          },
-                        ),
-                        ListTile(
-                          title: Text(widget.timetable['tableInfo'][1]['title']),
-                          leading: const Icon(Icons.weekend),
-                          iconColor: Colors.transparent,
-                          onTap: () {
-                            Navigator.push(
-                              context,
-                              MaterialPageRoute(
-                                builder: (context) => FullTimetablePage(tableName: 'campusStationSaturdays', timetable: widget.timetable, deviceHeight: widget.height, deviceWidth: widget.width),
-                                fullscreenDialog: true,
-                              ),
-                            );
-                          },
-                        ),
-                        ListTile(
-                          title: Text(widget.timetable['tableInfo'][2]['title']),
-                          leading: const Icon(Icons.weekend),
-                          iconColor: Colors.transparent,
-                          onTap: () {
-                            Navigator.push(
-                              context,
-                              MaterialPageRoute(
-                                builder: (context) => FullTimetablePage(tableName: 'campusFRCSaturdays', timetable: widget.timetable, deviceHeight: widget.height, deviceWidth: widget.width),
-                                fullscreenDialog: true,
-                              ),
-                            );
-                          },
-                        ),
-                        ListTile(
-                          title: Text(widget.timetable['tableInfo'][3]['title']),
-                          leading: const Icon(Icons.weekend),
-                          iconColor: Colors.transparent,
-                          onTap: () {
-                            Navigator.push(
-                              context,
-                              MaterialPageRoute(
-                                builder: (context) => FullTimetablePage(tableName: 'frcCampusSaturdays', timetable: widget.timetable, deviceHeight: widget.height, deviceWidth: widget.width),
-                                fullscreenDialog: true,
-                              ),
-                            );
-                          },
-                        ),
-                      ],
-                    ),
-                    ExpansionTile(
-                      title: Text(sundaysHolidaysTimetableName),
-                      leading: const Icon(Icons.weekend),
-                      textColor: Theme.of(context).colorScheme.onSurface,
-                      iconColor: Theme.of(context).colorScheme.onSurface,
-                      collapsedTextColor: Theme.of(context).colorScheme.onSurface,
-                      collapsedIconColor: Theme.of(context).colorScheme.onSurface,
-                      children: [
-                        ListTile(
-                          title: Text(widget.timetable['tableInfo'][0]['title']),
-                          leading: const Icon(Icons.weekend),
-                          iconColor: Colors.transparent,
-                          onTap: () {
-                            Navigator.push(
-                              context,
-                              MaterialPageRoute(
-                                builder: (context) => FullTimetablePage(tableName: 'stationCampusSundaysHolidays', timetable: widget.timetable, deviceHeight: widget.height, deviceWidth: widget.width),
-                                fullscreenDialog: true,
-                              ),
-                            );
-                          },
-                        ),
-                        ListTile(
-                          title: Text(widget.timetable['tableInfo'][1]['title']),
-                          leading: const Icon(Icons.weekend),
-                          iconColor: Colors.transparent,
-                          onTap: () {
-                            Navigator.push(
-                              context,
-                              MaterialPageRoute(
-                                builder: (context) => FullTimetablePage(tableName: 'campusStationSundaysHolidays', timetable: widget.timetable, deviceHeight: widget.height, deviceWidth: widget.width),
-                                fullscreenDialog: true,
-                              ),
-                            );
-                          },
-                        ),
-                      ],
-                    ),
+                    if (saturdaysTimetableName.isNotEmpty) ...[
+                      ExpansionTile(
+                        title: Text(saturdaysTimetableName),
+                        leading: const Icon(Icons.weekend),
+                        textColor: Theme.of(context).colorScheme.onSurface,
+                        iconColor: Theme.of(context).colorScheme.onSurface,
+                        collapsedTextColor: Theme.of(context).colorScheme.onSurface,
+                        collapsedIconColor: Theme.of(context).colorScheme.onSurface,
+                        children: [
+                          ListTile(
+                            title: Text(widget.timetable['tableInfo'][0]['title']),
+                            leading: const Icon(Icons.weekend),
+                            iconColor: Colors.transparent,
+                            onTap: () {
+                              Navigator.push(
+                                context,
+                                MaterialPageRoute(
+                                  builder: (context) => FullTimetablePage(tableName: 'stationCampusSaturdays', timetable: widget.timetable, deviceHeight: widget.height, deviceWidth: widget.width),
+                                  fullscreenDialog: true,
+                                ),
+                              );
+                            },
+                          ),
+                          ListTile(
+                            title: Text(widget.timetable['tableInfo'][1]['title']),
+                            leading: const Icon(Icons.weekend),
+                            iconColor: Colors.transparent,
+                            onTap: () {
+                              Navigator.push(
+                                context,
+                                MaterialPageRoute(
+                                  builder: (context) => FullTimetablePage(tableName: 'campusStationSaturdays', timetable: widget.timetable, deviceHeight: widget.height, deviceWidth: widget.width),
+                                  fullscreenDialog: true,
+                                ),
+                              );
+                            },
+                          ),
+                          ListTile(
+                            title: Text(widget.timetable['tableInfo'][2]['title']),
+                            leading: const Icon(Icons.weekend),
+                            iconColor: Colors.transparent,
+                            onTap: () {
+                              Navigator.push(
+                                context,
+                                MaterialPageRoute(
+                                  builder: (context) => FullTimetablePage(tableName: 'campusFRCSaturdays', timetable: widget.timetable, deviceHeight: widget.height, deviceWidth: widget.width),
+                                  fullscreenDialog: true,
+                                ),
+                              );
+                            },
+                          ),
+                          ListTile(
+                            title: Text(widget.timetable['tableInfo'][3]['title']),
+                            leading: const Icon(Icons.weekend),
+                            iconColor: Colors.transparent,
+                            onTap: () {
+                              Navigator.push(
+                                context,
+                                MaterialPageRoute(
+                                  builder: (context) => FullTimetablePage(tableName: 'frcCampusSaturdays', timetable: widget.timetable, deviceHeight: widget.height, deviceWidth: widget.width),
+                                  fullscreenDialog: true,
+                                ),
+                              );
+                            },
+                          ),
+                        ],
+                      ),
+                    ],
+                    if (sundaysHolidaysTimetableName.isNotEmpty) ...[
+                      ExpansionTile(
+                        title: Text(sundaysHolidaysTimetableName),
+                        leading: const Icon(Icons.weekend),
+                        textColor: Theme.of(context).colorScheme.onSurface,
+                        iconColor: Theme.of(context).colorScheme.onSurface,
+                        collapsedTextColor: Theme.of(context).colorScheme.onSurface,
+                        collapsedIconColor: Theme.of(context).colorScheme.onSurface,
+                        children: [
+                          ListTile(
+                            title: Text(widget.timetable['tableInfo'][0]['title']),
+                            leading: const Icon(Icons.weekend),
+                            iconColor: Colors.transparent,
+                            onTap: () {
+                              Navigator.push(
+                                context,
+                                MaterialPageRoute(
+                                  builder: (context) => FullTimetablePage(tableName: 'stationCampusSundaysHolidays', timetable: widget.timetable, deviceHeight: widget.height, deviceWidth: widget.width),
+                                  fullscreenDialog: true,
+                                ),
+                              );
+                            },
+                          ),
+                          ListTile(
+                            title: Text(widget.timetable['tableInfo'][1]['title']),
+                            leading: const Icon(Icons.weekend),
+                            iconColor: Colors.transparent,
+                            onTap: () {
+                              Navigator.push(
+                                context,
+                                MaterialPageRoute(
+                                  builder: (context) => FullTimetablePage(tableName: 'campusStationSundaysHolidays', timetable: widget.timetable, deviceHeight: widget.height, deviceWidth: widget.width),
+                                  fullscreenDialog: true,
+                                ),
+                              );
+                            },
+                          ),
+                        ],
+                      ),
+                    ],
                   ],
                 ),
               ),

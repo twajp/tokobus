@@ -5,8 +5,9 @@ import '../data/timetable_data_3_winter_vacation.dart';
 import '../data/timetable_data_4_spring_vacation.dart';
 import '../data/holiday_config.dart';
 
-Map timetableProvider() {
-  DateTime now = DateTime.now();
+Map timetableProvider({DateTime? date}) {
+  final now = date ?? DateTime.now();
+  final day = DateTime(now.year, now.month, now.day);
 
   // 時刻表をリストとして定義
   List<Map> timetables = [
@@ -22,10 +23,21 @@ Map timetableProvider() {
   Map timetable = {};
   // 現在の時刻に合う時刻表を選択
   for (final tt in timetables) {
-    if (now.isAfter(tt['startDate'])) {
+    final DateTime? endDate = tt['endDate'];
+    if (!day.isBefore(tt['startDate']) && (endDate == null || day.isBefore(endDate))) {
       timetable = tt;
       break;
     }
+  }
+
+  // 日付指定のダイヤは曜日や祝日の設定より優先する。
+  final dateTableNames = timetable['dateTableNames'] as Map<DateTime, List<String>>?;
+  if (dateTableNames != null) {
+    final tables = dateTableNames[day] ?? ['', '', '', ''];
+    timetable['tableInfo']['selectedTableNames'].addAll(tables);
+    final label = timetable['fullTables'][tables.first]['dayOfWeek'];
+    timetable['tableInfo']['dayOfWeek'] = tables.first.isEmpty ? label : '${label}ダイヤ';
+    return timetable;
   }
 
   List<DateTime> holidays = NHolidayJp.getByYear(now.year).map((holiday) => DateTime(now.year, holiday.month, holiday.date)).toList();
