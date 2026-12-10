@@ -23,10 +23,10 @@ void main() {
       expect(timetable['tableInfo']['tableVer'], '2026年度冬季休業期間');
       expect(timetable['tableInfo']['dayOfWeek'], '12/22〜12/24ダイヤ');
       expect(departures(timetable, 0).first, [7, 45, '北口', '×']);
-      expect(departures(timetable, 0), contains([9, 45, '北口', '○']));
+      expect(departures(timetable, 0), contains(equals([9, 45, '北口', '○'])));
       expect(departures(timetable, 1).last, [22, 0, '南口', '×']);
       expect(departures(timetable, 2).first, [8, 25, '正門', '×']);
-      expect(departures(timetable, 3), contains([20, 55, '南門', '×']));
+      expect(departures(timetable, 3), contains(equals([20, 55, '南門', '×'])));
     }
   });
 
@@ -35,8 +35,8 @@ void main() {
       final timetable = timetableProvider(date: DateTime(2026, 12, day));
       expect(timetable['tableInfo']['dayOfWeek'], '12/25〜12/28ダイヤ');
       expect(departures(timetable, 0).first, [8, 15, '北口', '×']);
-      expect(departures(timetable, 0), contains([12, 15, '北口', '×']));
-      expect(departures(timetable, 1), contains([11, 55, '北口', '×']));
+      expect(departures(timetable, 0), contains(equals([12, 15, '北口', '×'])));
+      expect(departures(timetable, 1), contains(equals([11, 55, '北口', '×'])));
       expect(departures(timetable, 1).last, [21, 0, '南口', '×']);
       expect(departures(timetable, 2), isEmpty);
       expect(departures(timetable, 3), isEmpty);
