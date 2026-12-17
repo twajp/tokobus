@@ -20,7 +20,7 @@ dependencies:
   http: ^1.7.0
   shared_preferences: ^2.5.6
   settings_ui: ^4.0.2
-  provider: ^6.1.5
+  provider: ^6.1.6
   dots_indicator: ^5.0.0
   introduction_screen: ^5.0.1
   package_info_plus: ^10.2.2
