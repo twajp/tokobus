@@ -4,6 +4,7 @@ import '../data/timetable_data_2_summer_vacation.dart';
 import '../data/timetable_data_3_winter_vacation.dart';
 import '../data/timetable_data_4_spring_vacation.dart';
 import '../data/holiday_config.dart';
+import 'timetable_selector.dart';
 
 Map timetableProvider() {
   DateTime now = DateTime.now();
@@ -16,17 +17,7 @@ Map timetableProvider() {
     timetableDataSpringVacation(),
   ];
 
-  // 'startDate'でソート（降順：最新の'startDate'が先頭になる）
-  timetables.sort((a, b) => b['startDate'].compareTo(a['startDate']));
-
-  Map timetable = {};
-  // 現在の時刻に合う時刻表を選択
-  for (final tt in timetables) {
-    if (now.isAfter(tt['startDate'])) {
-      timetable = tt;
-      break;
-    }
-  }
+  Map timetable = selectTimetable(timetables, now) ?? {};
 
   List<DateTime> holidays = NHolidayJp.getByYear(now.year).map((holiday) => DateTime(now.year, holiday.month, holiday.date)).toList();
 
