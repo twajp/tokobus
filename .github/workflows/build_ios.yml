@@ -20,11 +20,16 @@ on:
 permissions:
   contents: read
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   build_ios:
     runs-on: macos-26
+    timeout-minutes: 30
     steps:
-      - name: Checkout
+      - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.COMMIT_ID || github.sha }}
@@ -49,16 +54,16 @@ jobs:
           mv ios/ExportOptions.plist ios/ExportOptions.plist.tmp
           sed s/{TEAM_ID}/$APPLE_TEAM_ID/ ios/ExportOptions.plist.tmp > ios/ExportOptions.plist
 
-      - name: Install Flutter
+      - name: Set up Flutter
         uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
         with:
-          channel: "stable"
+          channel: stable
           cache: true
 
       - name: Run flutter doctor
         run: flutter doctor -v
 
-      - name: Run flutter pub get
+      - name: Install dependencies
         run: flutter pub get
 
       - name: Check version

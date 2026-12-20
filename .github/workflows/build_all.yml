@@ -24,6 +24,10 @@ on:
         default: true
         description: Create a Tag and Release Note
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   build_all:
     runs-on: ubuntu-latest
@@ -55,7 +59,8 @@ jobs:
           permission-contents: write
           permission-pull-requests: write
 
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: master
           fetch-depth: 0
@@ -64,13 +69,13 @@ jobs:
       - name: Set up Flutter
         uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
         with:
-          channel: 'stable'
+          channel: stable
           cache: true
 
       - name: Run flutter doctor
         run: flutter doctor -v
 
-      - name: Run flutter pub get
+      - name: Install dependencies
         run: flutter pub get
 
       - name: Set up cider
@@ -83,8 +88,8 @@ jobs:
 
       - name: Bump up version
         run: |
-          echo choice: ${{ github.event.inputs.bump_type }}
-          cider bump ${{ github.event.inputs.bump_type }} --bump-build
+          echo choice: ${{ inputs.bump_type }}
+          cider bump ${{ inputs.bump_type }} --bump-build
           echo "VERSION_NAME=$(cider version | grep -o -E "([0-9]+\.){1}[0-9]+(\.[0-9]+)?")" >> $GITHUB_ENV
           echo "VERSION_FULL=$(cider version)" >> $GITHUB_ENV
 
@@ -159,18 +164,18 @@ jobs:
           fi
 
       - name: Check previous release version name
-        if: github.event.inputs.tag_and_release_note == 'true'
+        if: inputs.tag_and_release_note
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           echo "PREV_VERSION_NAME=$(gh release list --limit 1 | grep -o -E "([0-9]+\.){1}[0-9]+(\.[0-9]+)?" | head -n1)" >> $GITHUB_ENV
 
       - name: Delete previous release if version number is same
         if: |
-          github.event.inputs.tag_and_release_note == 'true' &&
+          inputs.tag_and_release_note &&
           env.VERSION_NAME == env.PREV_VERSION_NAME
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release delete v$PREV_VERSION_NAME
           git push origin --delete v$PREV_VERSION_NAME
@@ -178,14 +183,14 @@ jobs:
           echo "PREV_VERSION_NAME=$(gh release list --limit 1 | grep -o -E "([0-9]+\.){1}[0-9]+(\.[0-9]+)?" | head -n1)" >> $GITHUB_ENV
 
       - name: Create tag and release note
-        if: github.event.inputs.tag_and_release_note == 'true'
+        if: inputs.tag_and_release_note
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release create v$VERSION_NAME --target "$COMMIT_ID" --generate-notes
 
       - name: Get commit logs and add to the release note
-        if: github.event.inputs.tag_and_release_note == 'true'
+        if: inputs.tag_and_release_note
         run: |
           echo "## What's Changed" > release_note.md
           git log v$PREV_VERSION_NAME..HEAD --reverse --pretty=format:'* %s' >> release_note.md
@@ -197,8 +202,8 @@ jobs:
   build_ios:
     needs: [ build_all ]
     if: |
-      github.event.inputs.target == 'all' ||
-      github.event.inputs.target == 'ios'
+      inputs.target == 'all' ||
+      inputs.target == 'ios'
     uses: ./.github/workflows/build_ios.yml
     with:
       COMMIT_ID: ${{ needs.build_all.outputs.COMMIT_ID }}
@@ -211,8 +216,8 @@ jobs:
   build_appbundle:
     needs: [ build_all ]
     if: |
-      github.event.inputs.target == 'all' ||
-      github.event.inputs.target == 'appbundle'
+      inputs.target == 'all' ||
+      inputs.target == 'appbundle'
     uses: ./.github/workflows/build_appbundle.yml
     with:
       COMMIT_ID: ${{ needs.build_all.outputs.COMMIT_ID }}
