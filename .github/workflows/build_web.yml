@@ -33,6 +33,7 @@ defaults:
 jobs:
   build_web:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     # All writers to gh-pages share this group, including Build Docs.
     # Keep pending deployments queued so staging pushes cannot replace a release.
     concurrency:
@@ -49,7 +50,7 @@ jobs:
             *) echo "Unsupported deploy target: $DEPLOY_TARGET" >&2; exit 1 ;;
           esac
 
-      - name: Clone repository
+      - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
@@ -60,7 +61,7 @@ jobs:
       - name: Set up Flutter
         uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
         with:
-          channel: 'stable'
+          channel: stable
           cache: true
 
       - name: Run flutter doctor

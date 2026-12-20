@@ -18,6 +18,7 @@ defaults:
 jobs:
   deploy_docs:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     # Serialize with both app and stg deployments to the same branch.
     concurrency:
       group: gh-pages
