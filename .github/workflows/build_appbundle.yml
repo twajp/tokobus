@@ -28,17 +28,8 @@ jobs:
     steps:
       - name: Checks-out my repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Wait for push to complete
-        run: |
-          echo "Input: ${{ inputs.COMMIT_ID }}"
-          echo "Clone: $(git show --format='%H' --no-patch)"
-          while [ ${{ inputs.COMMIT_ID }} != $(git show --format='%H' --no-patch) ]; do
-            sleep 1
-            git pull
-            echo "Input: ${{ inputs.COMMIT_ID }}"
-            echo "Clone: $(git show --format='%H' --no-patch)"
-          done
+        with:
+          ref: ${{ inputs.COMMIT_ID || github.sha }}
 
       - name: Install Flutter
         uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
