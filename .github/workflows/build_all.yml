@@ -27,14 +27,39 @@ on:
 jobs:
   build_all:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      pull-requests: read
+      checks: read
+      statuses: read
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     outputs:
       COMMIT_ID: ${{ steps.commit_id.outputs.COMMIT_ID }}
     steps:
+      - name: Require master
+        run: |
+          if [ "$GITHUB_REF" != refs/heads/master ]; then
+            echo 'Run Build All on master.' >&2
+            exit 1
+          fi
+
+      # The App token lets the release PR trigger Flutter CI without manual approval.
+      - name: Create release App token
+        id: app_token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: master
           fetch-depth: 0
+          token: ${{ steps.app_token.outputs.token }}
 
       - name: Set up Flutter
         uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
@@ -63,11 +88,75 @@ jobs:
           echo "VERSION_NAME=$(cider version | grep -o -E "([0-9]+\.){1}[0-9]+(\.[0-9]+)?")" >> $GITHUB_ENV
           echo "VERSION_FULL=$(cider version)" >> $GITHUB_ENV
 
-      - name: Commit and push pubspec.yaml
+      - name: Create release PR
+        env:
+          GH_TOKEN: ${{ steps.app_token.outputs.token }}
         run: |
-          git add -u pubspec.yaml
-          echo "chore(release): バージョン番号を$VERSION_FULLに変更" | git commit --file=-
-          git push
+          set -euo pipefail
+          branch="release/v$VERSION_FULL-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          git switch -c "$branch"
+          git add pubspec.yaml
+          git commit -m "chore(release): バージョン番号を$VERSION_FULLに変更"
+          head=$(git rev-parse HEAD)
+          git push -u origin "$branch"
+          pr=$(gh pr create --base master --head "$branch" \
+            --title "chore(release): バージョン番号を$VERSION_FULLに変更" \
+            --body "Build All によるバージョン更新です。test 成功後に自動マージし、選択した配信先へ配信します。")
+          echo "RELEASE_PR=$pr" >> "$GITHUB_ENV"
+          echo "RELEASE_HEAD=$head" >> "$GITHUB_ENV"
+          echo "Release PR: $pr" >> "$GITHUB_STEP_SUMMARY"
+          gh pr merge "$pr" --auto --squash --match-head-commit "$head"
+
+      - name: Wait for release PR and check out merged commit
+        id: commit_id
+        run: |
+          set -euo pipefail
+          # Wait at most 20 minutes. Abort rather than deploy a different commit.
+          deadline=$((SECONDS + 1200))
+          while [ "$SECONDS" -lt "$deadline" ]; do
+            pr=$(gh pr view "$RELEASE_PR" --json state,headRefOid,mergeCommit,statusCheckRollup)
+            if [ "$(jq -r '.headRefOid' <<< "$pr")" != "$RELEASE_HEAD" ]; then
+              echo 'Release PR head changed.' >&2
+              exit 1
+            fi
+            state=$(jq -r '.state' <<< "$pr")
+            case "$state" in
+              MERGED)
+                commit=$(jq -er '.mergeCommit.oid' <<< "$pr")
+                git fetch origin refs/heads/master:refs/remotes/origin/master
+                git checkout --detach "$commit"
+                if [ "$(cider version)" != "$VERSION_FULL" ]; then
+                  echo 'Merged version does not match the requested release.' >&2
+                  exit 1
+                fi
+                echo "COMMIT_ID=$commit" >> "$GITHUB_OUTPUT"
+                echo "COMMIT_ID=$commit" >> "$GITHUB_ENV"
+                exit 0
+                ;;
+              CLOSED)
+                echo 'Release PR was closed without merging.' >&2
+                exit 1
+                ;;
+            esac
+            if jq -e 'any(.statusCheckRollup[]?;
+              .name == "test" and .status == "COMPLETED" and
+              (.conclusion == "FAILURE" or .conclusion == "CANCELLED" or .conclusion == "TIMED_OUT" or .conclusion == "ACTION_REQUIRED" or .conclusion == "STARTUP_FAILURE"))' <<< "$pr" > /dev/null; then
+              echo 'Required test check did not pass.' >&2
+              exit 1
+            fi
+            sleep 10
+          done
+          echo 'Timed out waiting for the release PR to merge.' >&2
+          exit 1
+
+      - name: Close unmerged release PR on failure
+        if: ${{ (failure() || cancelled()) && env.RELEASE_PR != '' }}
+        env:
+          GH_TOKEN: ${{ steps.app_token.outputs.token }}
+        run: |
+          if [ "$(gh pr view "$RELEASE_PR" --json state --jq .state)" = OPEN ]; then
+            gh pr close "$RELEASE_PR" --comment "Build All was stopped before merge; no release will be built."
+          fi
 
       - name: Check previous release version name
         if: github.event.inputs.tag_and_release_note == 'true'
@@ -93,7 +182,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create v$VERSION_NAME --generate-notes
+          gh release create v$VERSION_NAME --target "$COMMIT_ID" --generate-notes
 
       - name: Get commit logs and add to the release note
         if: github.event.inputs.tag_and_release_note == 'true'
@@ -104,12 +193,6 @@ jobs:
           echo '' >>  release_note.md
           gh release view v$VERSION_NAME --json body --jq .body >> release_note.md
           gh release edit v$VERSION_NAME --notes-file release_note.md
-
-      - name: Check and save commit ID
-        id: commit_id
-        run: |
-          git show --format='%H' --no-patch
-          echo "COMMIT_ID=$(git show --format='%H' --no-patch)" >> $GITHUB_OUTPUT
 
   build_ios:
     needs: [ build_all ]
