@@ -180,7 +180,6 @@ jobs:
           gh release delete v$PREV_VERSION_NAME
           git push origin --delete v$PREV_VERSION_NAME
           git tag -d v$PREV_VERSION_NAME
-          echo "PREV_VERSION_NAME=$(gh release list --limit 1 | grep -o -E "([0-9]+\.){1}[0-9]+(\.[0-9]+)?" | head -n1)" >> $GITHUB_ENV
 
       - name: Create tag and release note
         if: inputs.tag_and_release_note
@@ -188,16 +187,6 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release create v$VERSION_NAME --target "$COMMIT_ID" --generate-notes
-
-      - name: Get commit logs and add to the release note
-        if: inputs.tag_and_release_note
-        run: |
-          echo "## What's Changed" > release_note.md
-          git log v$PREV_VERSION_NAME..HEAD --reverse --pretty=format:'* %s' >> release_note.md
-          echo '' >>  release_note.md
-          echo '' >>  release_note.md
-          gh release view v$VERSION_NAME --json body --jq .body >> release_note.md
-          gh release edit v$VERSION_NAME --notes-file release_note.md
 
   build_ios:
     needs: [ build_all ]
