@@ -24,3 +24,13 @@ python3 scripts/build_timetable_data.py
 - 開発: `data/preview/timetable.json`、`data/preview/notices.json`
 
 配信スキーマと互換性のない変更は新しいスキーマバージョン・配信パスを追加する。
+
+開発版をローカル実行する場合:
+
+```sh
+flutter run --dart-define=TIMETABLE_DATA_URL=https://twajp.github.io/tokobus/data/preview/timetable.json --dart-define=NOTICES_DATA_URL=https://twajp.github.io/tokobus/data/preview/notices.json
+```
+
+指定しない場合は本番データを使用する。アプリは起動時に時刻表を取得し、取得済みデータは実行中のメモリにのみ保持する。取得に失敗した場合は再試行できる。
+
+開発ブランチのiOSビルドは開発用データとバージョン3.0.0を使用する。TestFlight配布時には未使用のビルド番号を指定する。

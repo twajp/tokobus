@@ -1,152 +1,97 @@
-import 'package:intl/intl.dart';
+import '../data/timetable_dataset.dart';
 import 'timetable_provider.dart';
 
-Map code() {
-  // 現在時刻と0時0分の取得
-  var now = DateTime.now();
-  var lastMidnight = DateTime(now.year, now.month, now.day);
-  const Duration zeroDuration = Duration(seconds: 0);
+String formatRemainingTime(Duration duration) {
+  final seconds = duration.isNegative ? (-duration.inMilliseconds / 1000).ceil() : duration.inSeconds;
+  final hours = seconds ~/ 3600;
+  final minutes = seconds ~/ 60 % 60;
+  final remainder = seconds % 60;
+  final prefix = duration.isNegative ? '-' : '';
+  return '$prefix${hours > 0 ? '${hours}時間' : ''}${hours > 0 || minutes > 0 ? '${minutes}分' : ''}${remainder}秒';
+}
 
-  Map timetable = timetableProvider();
+Map<String, dynamic> _viewTable({required BusRoute route, required BusTimetable? timetable, required String label, required DateTime now}) {
+  final midnight = DateTime(now.year, now.month, now.day);
+  final rows = <List<dynamic>>[];
+  for (final departure in timetable?.departures ?? const <BusDeparture>[]) {
+    final busTime = midnight.add(Duration(minutes: departure.minutes));
+    final remaining = busTime.difference(now);
+    rows.add([departure.minutes ~/ 60, departure.minutes % 60, busTime, remaining, departure.departureTime, formatRemainingTime(remaining), departure.stopLabel, departure.attribute ? '○' : '×']);
+  }
+  final nextIndex = rows.indexWhere((row) => (row[3] as Duration) > Duration.zero);
+  return {
+    'table': rows,
+    'dayOfWeek': label,
+    'tableFormat': route.index,
+    'nextBusIndex': nextIndex == -1 ? rows.length : nextIndex,
+    'status': timetable == null ? ServiceStatus.unregistered : rows.isEmpty ? ServiceStatus.noService : ServiceStatus.scheduled,
+  };
+}
 
-  String calcTimeRemaining(Duration time) {
-    if (time.isNegative == false) {
-      int secondsFull = time.inSeconds;
-      int seconds = secondsFull % 60;
-      int minutes = secondsFull ~/ 60 % 60;
-      int hours = secondsFull / 60 ~/ 60;
-      if (hours == 0) {
-        if (minutes == 0) {
-          return '$seconds秒';
-        } else {
-          return '$minutes分$seconds秒';
-        }
-      } else {
-        return '$hours時間$minutes分$seconds秒';
-      }
-    } else {
-      int secondsFull = time.inSeconds - 1;
-      int seconds = secondsFull % 60;
-      int minutes = secondsFull ~/ 60 % 60;
-      int hours = secondsFull / 60 ~/ 60;
-      if (hours == 0) {
-        if (minutes == 0) {
-          return '-${(60 - seconds) % 60}秒';
-        } else {
-          return '-${(60 - minutes) % 60}分${(60 - seconds) % 60}秒';
-        }
-      } else {
-        return '$hours時間${(60 - minutes) % 60}分${(60 - seconds) % 60}秒';
-      }
+List<List<String>> _compactRows(Map<String, dynamic>? table) {
+  final rows = table?['table'] as List<List<dynamic>>? ?? const <List<dynamic>>[];
+  final next = table?['nextBusIndex'] as int? ?? 0;
+  return [
+    for (final index in [next - 1, next, next + 1])
+      if (index >= 0 && index < rows.length) rows[index].sublist(4, 8).cast<String>() else ['-', '-', '-', '-'],
+  ];
+}
+
+// View adapter: the existing timetable widgets keep their layout, while the
+// data source and calendar selection use the typed remote dataset.
+Map<String, dynamic> code(TimetableDataset dataset, {DateTime? now}) {
+  final current = now ?? DateTime.now();
+  final day = selectDailyTimetable(dataset, current);
+  final period = day.period;
+  final fullTables = <String, Map<String, dynamic>>{};
+  const viewPatterns = {'weekday': 'Weekdays', 'saturday': 'Saturdays', 'sunday-holiday': 'SundaysHolidays', 'special': 'Special'};
+  const fallbackLabels = {'weekday': '平日', 'saturday': '土曜日', 'sunday-holiday': '日曜日/祝日', 'special': '特別'};
+
+  for (final route in BusRoute.values) {
+    for (final entry in viewPatterns.entries) {
+      final table = dataset.timetables['${period?.id}/${route.id}/${entry.key}'];
+      if (entry.key == 'special' && table == null) continue;
+      fullTables['${route.viewName}${entry.value}'] = _viewTable(route: route, timetable: table, label: period?.patternLabels[entry.key] ?? fallbackLabels[entry.key]!, now: current);
     }
   }
 
-  for (var tableName in timetable['fullTables'].keys) {
-    bool flag = false;
-    // 時刻と残り時間をdatetime型でリストに追加
-    for (int i = 0; i < timetable['fullTables'][tableName]['table'].length; i++) {
-      var dtBus = lastMidnight.add(Duration(hours: timetable['fullTables'][tableName]['table'][i][0], minutes: timetable['fullTables'][tableName]['table'][i][1]));
-      final Duration duration = dtBus.difference(now);
-      timetable['fullTables'][tableName]['table'][i].insert(2, dtBus);
-      timetable['fullTables'][tableName]['table'][i].insert(3, duration);
-      timetable['fullTables'][tableName]['table'][i].insert(4, DateFormat('HH:mm').format(timetable['fullTables'][tableName]['table'][i][2]));
-      timetable['fullTables'][tableName]['table'][i].insert(5, calcTimeRemaining(timetable['fullTables'][tableName]['table'][i][3]));
-
-      if (duration > zeroDuration && flag == false) {
-        timetable['fullTables'][tableName]['nextBusIndex'] = i;
-        flag = true;
+  final selectedNames = <String>[];
+  final compactTables = <List<List<String>>>[];
+  final routeStatuses = <ServiceStatus>[];
+  final routePdfUrls = <String?>[];
+  for (final selected in day.routes) {
+    String name = '';
+    if (selected.status == ServiceStatus.scheduled && selected.timetable != null) {
+      final table = selected.timetable!;
+      name = '${selected.route.viewName}${viewPatterns[table.pattern]}';
+      // A date-specific special table must not overwrite a reusable table in the drawer.
+      if (table.id != '${period?.id}/${selected.route.id}/${table.pattern}') {
+        name = 'selectedSpecial${selected.route.index}';
       }
+      fullTables[name] = _viewTable(route: selected.route, timetable: table, label: selected.label, now: current);
     }
+    selectedNames.add(name);
+    compactTables.add(_compactRows(fullTables[name]));
+    routeStatuses.add(selected.status);
+    routePdfUrls.add(selected.pdfUrl);
   }
-
-  int tableIndex = 0;
-  for (var tableName in timetable['tableInfo']['selectedTableNames']) {
-    // 日曜・祝日/運休の場合何もせずreturn
-    if (tableName == '') {
-      return timetable;
-    }
-
-    for (int i = 0; i < timetable['fullTables'][tableName]['table'].length; i++) {
-      // timetableの長さ分ループ
-      if (timetable['fullTables'][tableName]['table'][i][3] > zeroDuration) {
-        if (i == 0) {
-          // 始発より前の時間の場合
-          // 時刻表示
-          timetable['compactTables'][tableIndex][0][0] = '-';
-          timetable['compactTables'][tableIndex][1][0] = timetable['fullTables'][tableName]['table'][i][4];
-          timetable['compactTables'][tableIndex][2][0] = timetable['fullTables'][tableName]['table'][i + 1][4];
-
-          // 残り時間表示
-          timetable['compactTables'][tableIndex][0][1] = '-';
-          timetable['compactTables'][tableIndex][1][1] = timetable['fullTables'][tableName]['table'][i][5];
-          timetable['compactTables'][tableIndex][2][1] = timetable['fullTables'][tableName]['table'][i + 1][5];
-
-          // 発車場所/降車場所
-          timetable['compactTables'][tableIndex][0][2] = '-';
-          timetable['compactTables'][tableIndex][1][2] = timetable['fullTables'][tableName]['table'][i][6];
-          timetable['compactTables'][tableIndex][2][2] = timetable['fullTables'][tableName]['table'][i + 1][6];
-
-          // 車椅子対応/接続
-          timetable['compactTables'][tableIndex][0][3] = '-';
-          timetable['compactTables'][tableIndex][1][3] = timetable['fullTables'][tableName]['table'][i][7];
-          timetable['compactTables'][tableIndex][2][3] = timetable['fullTables'][tableName]['table'][i + 1][7];
-          break;
-        } else if (timetable['fullTables'][tableName]['table'][i][3] > zeroDuration && i < timetable['fullTables'][tableName]['table'].length - 1) {
-          // 通常時
-          for (int j = 0; j < 3; j++) {
-            timetable['compactTables'][tableIndex][j][0] = timetable['fullTables'][tableName]['table'][i - 1 + j][4];
-            timetable['compactTables'][tableIndex][j][1] = timetable['fullTables'][tableName]['table'][i - 1 + j][5];
-            timetable['compactTables'][tableIndex][j][2] = timetable['fullTables'][tableName]['table'][i - 1 + j][6];
-            timetable['compactTables'][tableIndex][j][3] = timetable['fullTables'][tableName]['table'][i - 1 + j][7];
-          }
-          break;
-        } else if (i == timetable['fullTables'][tableName]['table'].length - 1) {
-          // 次が最終便の場合
-          // 時刻表示
-          timetable['compactTables'][tableIndex][0][0] = timetable['fullTables'][tableName]['table'][i - 1][4];
-          timetable['compactTables'][tableIndex][1][0] = timetable['fullTables'][tableName]['table'][i][4];
-          timetable['compactTables'][tableIndex][2][0] = '-';
-
-          // 残り時間表示
-          timetable['compactTables'][tableIndex][0][1] = timetable['fullTables'][tableName]['table'][i - 1][5];
-          timetable['compactTables'][tableIndex][1][1] = timetable['fullTables'][tableName]['table'][i][5];
-          timetable['compactTables'][tableIndex][2][1] = '-';
-
-          // 発車場所/降車場所
-          timetable['compactTables'][tableIndex][0][2] = timetable['fullTables'][tableName]['table'][i - 1][6];
-          timetable['compactTables'][tableIndex][1][2] = timetable['fullTables'][tableName]['table'][i][6];
-          timetable['compactTables'][tableIndex][2][2] = '-';
-
-          // 車椅子対応/接続
-          timetable['compactTables'][tableIndex][0][3] = timetable['fullTables'][tableName]['table'][i - 1][7];
-          timetable['compactTables'][tableIndex][1][3] = timetable['fullTables'][tableName]['table'][i][7];
-          timetable['compactTables'][tableIndex][2][3] = '-';
-          break;
-        }
-      } else {
-        // 最終便の後の場合
-        // 時刻表示
-        timetable['compactTables'][tableIndex][0][0] = timetable['fullTables'][tableName]['table'].last[4];
-        timetable['compactTables'][tableIndex][1][0] = '-';
-        timetable['compactTables'][tableIndex][2][0] = '-';
-
-        // 残り時間表示
-        timetable['compactTables'][tableIndex][0][1] = timetable['fullTables'][tableName]['table'].last[5];
-        timetable['compactTables'][tableIndex][1][1] = '-';
-        timetable['compactTables'][tableIndex][2][1] = '-';
-
-        // 発車場所/降車場所
-        timetable['compactTables'][tableIndex][0][2] = timetable['fullTables'][tableName]['table'].last[6];
-        timetable['compactTables'][tableIndex][1][2] = '-';
-        timetable['compactTables'][tableIndex][2][2] = '-';
-
-        // 車椅子対応/接続
-        timetable['compactTables'][tableIndex][0][3] = timetable['fullTables'][tableName]['table'].last[7];
-        timetable['compactTables'][tableIndex][1][3] = '-';
-        timetable['compactTables'][tableIndex][2][3] = '-';
-      }
-    }
-    tableIndex++;
-  }
-  return timetable;
+  final specialPdf = <DateTime, String>{
+    for (final selected in day.routes)
+      if (selected.status == ServiceStatus.pdfOnly && selected.pdfUrl != null) DateTime(current.year, current.month, current.day): selected.pdfUrl!,
+  };
+  const universityUrl = 'https://www.waseda.jp/fhum/hum/facility/bus-parking/';
+  return {
+    'dataset': dataset,
+    'fullTables': fullTables,
+    'compactTables': compactTables,
+    'routeStatuses': routeStatuses,
+    'routePdfUrls': routePdfUrls,
+    'tableInfo': {
+      for (final route in BusRoute.values) route.index: {'title': route.title, 'string0': '発車時刻', 'string1': '残り時間', 'string2': route.stopHeader, 'string3': route.attributeHeader},
+      'tableVer': period?.label ?? '未登録',
+      'dayOfWeek': day.label,
+      'selectedTableNames': selectedNames,
+    },
+    'url': {'waseda_bus_page': universityUrl, 'default_pdf': specialPdf.isNotEmpty ? specialPdf.values.first : period?.pdfUrl ?? universityUrl, 'special_pdf': specialPdf},
+  };
 }

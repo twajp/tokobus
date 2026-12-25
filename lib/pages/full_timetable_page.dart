@@ -1,5 +1,9 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:url_launcher/url_launcher.dart';
+import '../data/timetable_dataset.dart';
 import '../services/code.dart';
 
 class FullTimetablePage extends StatefulWidget {
@@ -7,8 +11,9 @@ class FullTimetablePage extends StatefulWidget {
   final double deviceHeight;
   final double deviceWidth;
   final String tableName;
+  final int? currentRouteIndex;
 
-  const FullTimetablePage({super.key, required this.timetable, required this.deviceHeight, required this.deviceWidth, required this.tableName});
+  const FullTimetablePage({super.key, required this.timetable, required this.deviceHeight, required this.deviceWidth, required this.tableName, this.currentRouteIndex});
 
   @override
   State<FullTimetablePage> createState() => _FullTimetablePageState();
@@ -24,8 +29,7 @@ class _FullTimetablePageState extends State<FullTimetablePage> {
   final _key = GlobalKey();
   double scrollViewHeight = 0;
 
-  // メインループを制御するためのフラグ
-  bool _isRunning = true;
+  Timer? _timer;
 
   @override
   void initState() {
@@ -35,24 +39,19 @@ class _FullTimetablePageState extends State<FullTimetablePage> {
     deviceHeight = widget.deviceHeight;
     deviceWidth = widget.deviceWidth;
     tableName = widget.tableName;
-    mainLoop();
-
-    SchedulerBinding.instance.addPostFrameCallback((_) {
+    final dataset = widget.timetable['dataset'] as TimetableDataset;
+    _timer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted) return;
       setState(() {
-        scrollViewHeight = _key.currentContext!.size!.height;
+        timetable = code(dataset);
+        final routeIndex = widget.currentRouteIndex;
+        if (routeIndex != null) tableName = timetable['tableInfo']['selectedTableNames'][routeIndex] as String;
       });
     });
-  }
 
-  Future<void> mainLoop() async {
-    while (_isRunning) {
-      await Future<void>.delayed(const Duration(seconds: 1));
-      if (mounted) {
-        setState(() {
-          timetable = code();
-        });
-      }
-    }
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      if (mounted) setState(() => scrollViewHeight = _key.currentContext?.size?.height ?? 0);
+    });
   }
 
   double setInitialScrollOffset({required Key key, required int nextBusIndex}) {
@@ -71,12 +70,34 @@ class _FullTimetablePageState extends State<FullTimetablePage> {
       initialScrollOffset = numberOfBuses * rowHeight - scrollViewHeight;
       // print('3 $initialScrollOffset');
     }
-    return initialScrollOffset;
+    return initialScrollOffset < 0 ? 0 : initialScrollOffset;
   }
 
   @override
   Widget build(BuildContext context) {
-    final int tableFormat = timetable['fullTables'][tableName]['tableFormat'];
+    final table = timetable['fullTables'][tableName] as Map?;
+    final routeIndex = widget.currentRouteIndex;
+    final status = routeIndex == null ? (table?['status'] as ServiceStatus? ?? ServiceStatus.unregistered) : timetable['routeStatuses'][routeIndex] as ServiceStatus;
+    if (table == null || status != ServiceStatus.scheduled) {
+      final titleIndex = routeIndex ?? table?['tableFormat'] as int?;
+      final title = titleIndex == null ? '時刻表' : timetable['tableInfo'][titleIndex]['title'] as String;
+      final pdfUrl = routeIndex == null ? null : timetable['routePdfUrls'][routeIndex] as String?;
+      return Scaffold(
+        appBar: AppBar(title: Text(title)),
+        body: Center(
+          child: status == ServiceStatus.pdfOnly && pdfUrl != null
+              ? TextButton(
+                  onPressed: () async {
+                    if (await launchUrl(Uri.parse(pdfUrl))) return;
+                    if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('公式PDFを開けませんでした。')));
+                  },
+                  child: Text(status.message),
+                )
+              : Text(status.message),
+        ),
+      );
+    }
+    final int tableFormat = table['tableFormat'];
     return Dismissible(
       direction: DismissDirection.down,
       key: const Key('key'),
@@ -172,8 +193,7 @@ class _FullTimetablePageState extends State<FullTimetablePage> {
 
   @override
   void dispose() {
-    // フラグをfalseに設定してメインループを停止
-    _isRunning = false;
+    _timer?.cancel();
     super.dispose();
   }
 }

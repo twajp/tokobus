@@ -2,6 +2,11 @@ name: Build iOS
 
 on:
   workflow_dispatch:
+    inputs:
+      build_number:
+        type: string
+        description: 'Unique App Store Connect build number (required for the 3.0.0 development branch)'
+        required: false
   workflow_call:
     inputs:
       COMMIT_ID:
@@ -73,7 +78,20 @@ jobs:
 
       - name: Run flutter build
         id: build
-        run: flutter build ios --release --no-codesign
+        env:
+          BUILD_NUMBER: ${{ inputs.build_number }}
+        run: |
+          args=(--release --no-codesign)
+          if [ "$GITHUB_REF" = refs/heads/feature/timetable-data-redesign ]; then
+            if [[ ! "$BUILD_NUMBER" =~ ^[1-9][0-9]*$ ]]; then
+              echo 'Specify an unused build number for the TestFlight build.' >&2
+              exit 1
+            fi
+            args+=(--build-name 3.0.0 --build-number "$BUILD_NUMBER"
+              --dart-define=TIMETABLE_DATA_URL=https://twajp.github.io/tokobus/data/preview/timetable.json
+              --dart-define=NOTICES_DATA_URL=https://twajp.github.io/tokobus/data/preview/notices.json)
+          fi
+          flutter build ios "${args[@]}"
 
       - name: Archive by xcodebuild
         env:

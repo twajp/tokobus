@@ -8,6 +8,8 @@ import 'package:http/testing.dart';
 import 'package:tokobus/main.dart';
 import 'package:tokobus/services/theme_provider.dart';
 
+import 'timetable_fixture.dart';
+
 void main() {
   setUp(() async {
     // SharedPreferencesのモック設定
@@ -26,13 +28,8 @@ void main() {
 
   testWidgets('App smoke test', (WidgetTester tester) async {
     // ネットワークリクエストのモック化
-    final mockClient = MockClient((request) async {
-      return http.Response(
-        '{"id": 0, "flag": false, "title": "Test", "content": "Test content", "url": ""}',
-        200,
-        headers: {'content-type': 'application/json; charset=utf-8'},
-      );
-    });
+    final mockClient = MockClient((request) async => mockDataResponse(request));
+    addTearDown(mockClient.close);
 
     // アプリをビルドしてフレームをトリガーする
     await tester.pumpWidget(
@@ -52,5 +49,28 @@ void main() {
 
     // AppBarのメニューボタン（Icons.more_vert）が存在することを確認
     expect(find.byIcon(Icons.more_vert), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('時刻表取得失敗時に再試行でき、取得成功後は毎秒再通信しない', (tester) async {
+    int requests = 0;
+    final client = MockClient((request) async {
+      if (request.url.path.endsWith('/timetable.json')) {
+        requests++;
+        if (requests == 1) return http.Response('', 503);
+      }
+      return mockDataResponse(request);
+    });
+    addTearDown(client.close);
+    await tester.pumpWidget(ChangeNotifierProvider(create: (_) => ThemeProvider(), child: MyApp(httpClient: client)));
+    await tester.pumpAndSettle();
+    expect(find.text('時刻表を取得できませんでした。'), findsOneWidget);
+    expect(find.text('再試行'), findsOneWidget);
+    await tester.tap(find.text('再試行'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('時刻表Ver:'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 3));
+    expect(requests, 2);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 }

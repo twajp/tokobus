@@ -1,6 +1,5 @@
 import 'package:dots_indicator/dots_indicator.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:package_info_plus/package_info_plus.dart';
@@ -11,6 +10,8 @@ import 'package:tokobus/pages/intro_screen.dart';
 import 'package:tokobus/pages/settings_page.dart';
 import 'package:tokobus/services/theme.dart';
 import 'package:tokobus/services/theme_provider.dart';
+
+import 'timetable_fixture.dart';
 
 void main() {
   setUp(() {
@@ -118,11 +119,7 @@ void main() {
 
 Future<void> _pumpApp(WidgetTester tester) async {
   _usePortraitView(tester);
-  final client = MockClient((_) async => http.Response(
-        '{"id": 0, "flag": false, "title": "", "content": "", "url": ""}',
-        200,
-        headers: {'content-type': 'application/json; charset=utf-8'},
-      ));
+  final client = MockClient((request) async => mockDataResponse(request));
   addTearDown(client.close);
   await tester.pumpWidget(ChangeNotifierProvider(
     create: (_) => ThemeProvider(),
