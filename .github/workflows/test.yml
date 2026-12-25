@@ -4,7 +4,6 @@ on:
   push:
     branches: [ master ] # 複数PRを同時にマージしたとき等のため
   pull_request:
-    branches: [ master ] # masterへのPRにのみテストを実行
 
 permissions:
   contents: read
@@ -21,6 +20,11 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Validate timetable data
+        run: |
+          python3 -m unittest discover -s scripts -p 'test_*.py'
+          python3 scripts/build_timetable_data.py
 
       - name: Set up Flutter
         uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0

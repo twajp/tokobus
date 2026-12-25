@@ -1,0 +1,68 @@
+name: Publish Timetable Data
+
+on:
+  push:
+    branches: [master, feature/timetable-data-redesign]
+    paths:
+      - 'data/**'
+      - 'scripts/**'
+      - '.github/workflows/publish_data.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/master' || github.ref == 'refs/heads/feature/timetable-data-redesign'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: gh-pages
+      cancel-in-progress: false
+      queue: max
+    steps:
+      - name: Checkout latest data
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.ref_name }}
+          path: source
+
+      - name: Validate and generate JSON
+        working-directory: source
+        run: |
+          python3 -m unittest discover -s scripts -p 'test_*.py'
+          python3 scripts/build_timetable_data.py
+
+      - name: Checkout published site
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: gh-pages
+          path: published
+
+      - name: Publish timetable and notices
+        working-directory: published
+        run: |
+          if [ "$GITHUB_REF" = refs/heads/master ]; then
+            timetable=data/v1/timetable.json
+            notices=data/notices.json
+          else
+            timetable=data/preview/timetable.json
+            notices=data/preview/notices.json
+          fi
+          mkdir -p "$(dirname "$timetable")" "$(dirname "$notices")"
+          cp ../source/build/data/timetable.json "$timetable"
+          cp ../source/build/data/notices.json "$notices"
+          git config user.name 'github-actions[bot]'
+          git config user.email 'github-actions[bot]@users.noreply.github.com'
+          git add -- "$timetable" "$notices"
+          if git diff --cached --quiet; then
+            echo "Data is already up to date."
+            exit 0
+          fi
+          git commit -m "data: Update timetable and notices from $GITHUB_REF_NAME"
+          git push origin HEAD:gh-pages

@@ -37,7 +37,7 @@ jobs:
           ref: gh-pages
           path: published
 
-      # Sync docs to the gh-pages root, leaving separately deployed app/ and stg/ intact.
+      # Sync docs to the gh-pages root, preserving separately deployed app/, stg/ and data/.
       - name: Sync documentation while preserving app deployments
         run: |
           rsync -a --delete \
@@ -45,6 +45,7 @@ jobs:
             --exclude='/.nojekyll' \
             --exclude='/app/' \
             --exclude='/stg/' \
+            --exclude='/data/' \
             source/docs/ published/
           touch published/.nojekyll
 
