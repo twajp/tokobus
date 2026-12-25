@@ -71,8 +71,6 @@ Map<String, dynamic> timetableFixture() {
 }
 
 http.Response mockDataResponse(http.Request request) {
-  final data = request.url.path.endsWith('/timetable.json')
-      ? timetableFixture()
-      : {'id': 0, 'flag': false, 'title': '', 'content': '', 'url': ''};
+  final data = request.url.path.endsWith('/timetable.json') ? timetableFixture() : {'id': 0, 'flag': false, 'title': '', 'content': '', 'url': ''};
   return http.Response(jsonEncode(data), 200, headers: {'content-type': 'application/json; charset=utf-8'});
 }

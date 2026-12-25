@@ -45,7 +45,11 @@ DailyTimetable selectDailyTimetable(TimetableDataset dataset, DateTime date) {
       return RouteSchedule(route: route, status: rule.status, label: label, timetable: table, pdfUrl: rule.pdfUrl);
     }
     final table = dataset.timetables['${period?.id}/${route.id}/$pattern'];
-    final status = table == null ? ServiceStatus.unregistered : table.departures.isEmpty ? ServiceStatus.noService : ServiceStatus.scheduled;
+    final status = table == null
+        ? ServiceStatus.unregistered
+        : table.departures.isEmpty
+            ? ServiceStatus.noService
+            : ServiceStatus.scheduled;
     return RouteSchedule(route: route, status: status, label: normalLabel, timetable: table, pdfUrl: period?.pdfUrl);
   }).toList(growable: false);
 
@@ -58,7 +62,7 @@ DailyTimetable selectDailyTimetable(TimetableDataset dataset, DateTime date) {
     final scheduled = routes.where((route) => rules.containsKey(route.route) && route.status == ServiceStatus.scheduled);
     label = scheduled.isNotEmpty ? '${scheduled.first.label}ダイヤ' : '特別ダイヤ';
   } else {
-    label = period == null ? '時刻表未登録' : '${normalLabel}ダイヤ';
+    label = period == null ? '時刻表未登録' : '$normalLabelダイヤ';
   }
   return DailyTimetable(period: period, label: label, pattern: pattern, routes: routes);
 }

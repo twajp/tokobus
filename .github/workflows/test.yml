@@ -36,16 +36,10 @@ jobs:
         run: flutter pub get
 
       - name: Check formatting
-        run: |
-          dart format --line-length 1000 .
-          git -c color.ui=false diff -- '*.dart'
+        run: dart format --line-length 1000 --output=none --set-exit-if-changed .
 
       - name: Analyze project
         run: flutter analyze
 
       - name: Run tests
         run: flutter test
-
-      - name: Verify formatting
-        if: always()
-        run: git diff --exit-code -- '*.dart'

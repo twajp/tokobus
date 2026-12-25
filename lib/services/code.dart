@@ -7,7 +7,7 @@ String formatRemainingTime(Duration duration) {
   final minutes = seconds ~/ 60 % 60;
   final remainder = seconds % 60;
   final prefix = duration.isNegative ? '-' : '';
-  return '$prefix${hours > 0 ? '${hours}時間' : ''}${hours > 0 || minutes > 0 ? '${minutes}分' : ''}${remainder}秒';
+  return '$prefix${hours > 0 ? '$hours時間' : ''}${hours > 0 || minutes > 0 ? '$minutes分' : ''}$remainder秒';
 }
 
 Map<String, dynamic> _viewTable({required BusRoute route, required BusTimetable? timetable, required String label, required DateTime now}) {
@@ -24,7 +24,11 @@ Map<String, dynamic> _viewTable({required BusRoute route, required BusTimetable?
     'dayOfWeek': label,
     'tableFormat': route.index,
     'nextBusIndex': nextIndex == -1 ? rows.length : nextIndex,
-    'status': timetable == null ? ServiceStatus.unregistered : rows.isEmpty ? ServiceStatus.noService : ServiceStatus.scheduled,
+    'status': timetable == null
+        ? ServiceStatus.unregistered
+        : rows.isEmpty
+            ? ServiceStatus.noService
+            : ServiceStatus.scheduled,
   };
 }
 

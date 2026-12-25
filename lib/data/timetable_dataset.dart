@@ -22,11 +22,11 @@ enum ServiceStatus {
   unregistered;
 
   String get message => switch (this) {
-    scheduled => '',
-    noService => '運休',
-    pdfOnly => '公式PDFで確認',
-    unregistered => '時刻表未登録',
-  };
+        scheduled => '',
+        noService => '運休',
+        pdfOnly => '公式PDFで確認',
+        unregistered => '時刻表未登録',
+      };
 }
 
 String dateKey(DateTime date) => '${date.year.toString().padLeft(4, '0')}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
@@ -77,12 +77,12 @@ class BusDeparture {
   final int sourceIndex;
 
   String get stopLabel => switch (stopId) {
-    'kotesashi-north' => '北口',
-    'kotesashi-south' => '南口',
-    'campus-main-gate' => '正門',
-    'campus-south-gate' => '南門',
-    _ => throw FormatException('Unknown stop: $stopId'),
-  };
+        'kotesashi-north' => '北口',
+        'kotesashi-south' => '南口',
+        'campus-main-gate' => '正門',
+        'campus-south-gate' => '南門',
+        _ => throw FormatException('Unknown stop: $stopId'),
+      };
 
   factory BusDeparture.fromJson(Map<String, dynamic> json, BusRoute route, int sourceIndex) {
     final time = _string(json['departureTime'], 'departureTime');
