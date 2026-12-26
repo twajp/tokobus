@@ -1,4 +1,6 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:url_launcher/url_launcher.dart';
+import '../data/timetable_dataset.dart';
 import '../pages/full_timetable_page.dart';
 
 class CompactTimetableWidget extends StatelessWidget {
@@ -27,13 +29,44 @@ class CompactTimetableWidget extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final status = timetable['routeStatuses'][tableIndex] as ServiceStatus;
+    if (status != ServiceStatus.scheduled) {
+      return Column(
+        children: [
+          const Spacer(),
+          Container(
+            alignment: AlignmentDirectional.center,
+            height: deviceHeight * 0.1,
+            width: width1() * 0.9,
+            child: Text(timetable['tableInfo'][tableIndex]['title'], style: Theme.of(context).textTheme.headlineMedium, softWrap: false),
+          ),
+          Container(
+            alignment: Alignment.center,
+            height: deviceHeight * 0.24,
+            width: width1() * (0.2 + 0.35 + 0.2 + 0.16) * 1.05,
+            color: Theme.of(context).colorScheme.secondary,
+            child: status == ServiceStatus.pdfOnly
+                ? TextButton(
+                    onPressed: () async {
+                      final pdfUrl = timetable['routePdfUrls'][tableIndex] as String?;
+                      if (pdfUrl != null && await launchUrl(Uri.parse(pdfUrl))) return;
+                      if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('公式PDFを開けませんでした。')));
+                    },
+                    child: Text(status.message),
+                  )
+                : Text(status.message, style: Theme.of(context).textTheme.bodyLarge),
+          ),
+          const Spacer(),
+        ],
+      );
+    }
     return GestureDetector(
       onTap: () {
         if (timetable['tableInfo']['selectedTableNames'][tableIndex] != '') {
           Navigator.push(
             context,
             MaterialPageRoute(
-              builder: (context) => FullTimetablePage(timetable: timetable, deviceHeight: deviceHeight, deviceWidth: width2(), tableName: timetable['tableInfo']['selectedTableNames'][tableIndex]),
+              builder: (context) => FullTimetablePage(timetable: timetable, deviceHeight: deviceHeight, deviceWidth: width2(), tableName: timetable['tableInfo']['selectedTableNames'][tableIndex], currentRouteIndex: tableIndex),
               fullscreenDialog: true,
             ),
           );
