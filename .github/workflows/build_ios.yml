@@ -58,22 +58,21 @@ jobs:
         uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
         with:
           channel: stable
+          flutter-version-file: .fvmrc
           cache: true
 
       - name: Run flutter doctor
         run: flutter doctor -v
 
       - name: Install dependencies
-        run: flutter pub get
+        run: flutter pub get --enforce-lockfile
 
       - name: Check version
-        run: |
-          flutter pub global activate cider
-          cider version
+        run: dart run cider version
 
       - name: Run flutter build
         id: build
-        run: flutter build ios --release --no-codesign
+        run: flutter build ios --no-pub --release --no-codesign
 
       - name: Archive by xcodebuild
         env:

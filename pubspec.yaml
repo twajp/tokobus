@@ -26,6 +26,7 @@ dependencies:
   package_info_plus: ^10.2.2
 
 dev_dependencies:
+  cider: ^0.2.10
   flutter_test:
     sdk: flutter
   flutter_lints: ^6.0.0
