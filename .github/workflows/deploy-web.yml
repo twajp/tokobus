@@ -1,27 +1,14 @@
-name: Build Web
+name: Deploy Web
 
 on:
-  # Pushes to master deploy to stg/; Build All calls this workflow for app/.
+  # Pushes to master deploy to stg/; Deploy calls this workflow for app/.
   push:
     branches: [ master ]
-  workflow_dispatch:
-    inputs:
-      DEPLOY_TARGET:
-        description: 'Deploy target (stg always builds master; app builds the selected ref)'
-        type: choice
-        default: stg
-        options:
-          - stg
-          - app
   workflow_call:
     inputs:
       COMMIT_ID:
         required: true
         type: string
-      DEPLOY_TARGET:
-        description: 'Destination directory: app or stg'
-        type: string
-        default: app
 
 permissions:
   contents: write
@@ -31,32 +18,24 @@ defaults:
     shell: bash
 
 jobs:
-  build_web:
+  deploy_web:
+    if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    # All writers to gh-pages share this group, including Build Docs.
+    # All writers to gh-pages share this group, including Deploy Docs.
     # Keep pending deployments queued so staging pushes cannot replace a release.
     concurrency:
       group: gh-pages
       cancel-in-progress: false
       queue: max
     env:
-      DEPLOY_TARGET: ${{ inputs.DEPLOY_TARGET || 'stg' }}
+      DEPLOY_TARGET: ${{ inputs.COMMIT_ID && 'app' || 'stg' }}
     steps:
-      - name: Validate deploy target
-        run: |
-          case "$DEPLOY_TARGET" in
-            app|stg) ;;
-            *) echo "Unsupported deploy target: $DEPLOY_TARGET" >&2; exit 1 ;;
-          esac
-
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
-          # Manual stg builds use latest master; manual app builds use the selected ref.
-          # Build All supplies the exact release commit through COMMIT_ID.
-          ref: ${{ inputs.COMMIT_ID || (github.event_name == 'workflow_dispatch' && inputs.DEPLOY_TARGET == 'stg' && 'master') || github.sha }}
+          ref: ${{ inputs.COMMIT_ID || github.sha }}
 
       - name: Set up Flutter
         uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0

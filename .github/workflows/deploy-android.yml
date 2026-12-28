@@ -1,10 +1,18 @@
-name: Build AppBundle
+name: Deploy Android
 
 on:
-  workflow_dispatch:
   workflow_call:
     inputs:
       COMMIT_ID:
+        required: true
+        type: string
+      VERSION_NAME:
+        required: true
+        type: string
+      BUILD_NUMBER:
+        required: true
+        type: string
+      APP_ENV:
         required: true
         type: string
     secrets:
@@ -27,14 +35,15 @@ defaults:
     shell: bash
 
 jobs:
-  build_appbundle:
+  deploy_android:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.COMMIT_ID || github.sha }}
+          ref: ${{ inputs.COMMIT_ID }}
+          persist-credentials: false
 
       - name: Set up Flutter
         uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
@@ -49,24 +58,31 @@ jobs:
       - name: Install dependencies
         run: flutter pub get --enforce-lockfile
 
-      - name: Check version
-        run: dart run cider version
-
-      # Secrets から release.jks を生成
-      - name: Create release.jks
-        run: echo -n ${{ secrets.ANDROID_KEY_JKS_BASE64 }} | base64 -d > android/app/release.jks # -n で改行を消している
-
-      # Secrets から key.properties を生成
-      - name: Create key.properties
+      - name: Configure Android signing
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEY_JKS_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         run: |
-          echo 'storeFile=release.jks' > android/key.properties
-          echo 'serviceAccountFile=service-account-ke.json' >> android/key.properties
-          echo 'storePassword=${{ secrets.ANDROID_STORE_PASSWORD }}' >> android/key.properties
-          echo 'keyPassword=${{ secrets.ANDROID_KEY_PASSWORD }}' >> android/key.properties
-          echo 'keyAlias=${{ secrets.ANDROID_KEY_ALIAS }}' >> android/key.properties
+          printf '%s' "$KEYSTORE" | base64 --decode > android/app/release.jks
+          {
+            echo 'storeFile=release.jks'
+            echo 'serviceAccountFile=service-account-ke.json'
+            echo "storePassword=$STORE_PASSWORD"
+            echo "keyPassword=$KEY_PASSWORD"
+            echo "keyAlias=$KEY_ALIAS"
+          } > android/key.properties
 
-      - name: Building Android AppBundle
-        run: flutter build appbundle --no-pub
+      - name: Build Android App Bundle
+        env:
+          VERSION_NAME: ${{ inputs.VERSION_NAME }}
+          BUILD_NUMBER: ${{ inputs.BUILD_NUMBER }}
+          APP_ENV: ${{ inputs.APP_ENV }}
+        run: |
+          flutter build appbundle --no-pub --release \
+            --build-name="$VERSION_NAME" --build-number="$BUILD_NUMBER" \
+            --dart-define="ENV=$APP_ENV"
 
       - name: Upload artifact to Google Play
         uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1.1.5
@@ -75,4 +91,3 @@ jobs:
           packageName: jp.twa.tokobus
           releaseFiles: build/app/outputs/bundle/release/app-release.aab
           tracks: internal
-#          status: draft

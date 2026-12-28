@@ -1,4 +1,5 @@
-name: Build All
+name: Deploy
+run-name: ${{ github.ref == 'refs/heads/master' && 'Release' || 'Preview' }} | ${{ github.ref_name }} | ${{ inputs.target }} | ${{ inputs.bump_type }}
 
 on:
   workflow_dispatch:
@@ -15,42 +16,52 @@ on:
       target:
         type: choice
         description: Choose Build Target
+        default: all
         options:
           - all
           - ios
-          - appbundle
-      tag_and_release_note:
-        type: boolean
-        default: true
-        description: Create a Tag and Release Note
+          - android
+
+permissions:
+  contents: read
+
+# Keep store uploads in order across release and preview builds.
+concurrency:
+  group: deploy-mobile
+  cancel-in-progress: false
+  queue: max
 
 defaults:
   run:
     shell: bash
 
 jobs:
-  build_all:
+  prepare:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
-      contents: write
+      contents: read
       pull-requests: read
       checks: read
       statuses: read
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     outputs:
-      COMMIT_ID: ${{ steps.commit_id.outputs.COMMIT_ID }}
+      COMMIT_ID: ${{ steps.deployment.outputs.COMMIT_ID }}
+      VERSION_NAME: ${{ steps.version.outputs.VERSION_NAME }}
+      BUILD_NUMBER: ${{ steps.version.outputs.BUILD_NUMBER }}
+      APP_ENV: ${{ github.ref == 'refs/heads/master' && 'production' || 'preview' }}
     steps:
-      - name: Require master
+      - name: Check deployment request
         run: |
-          if [ "$GITHUB_REF" != refs/heads/master ]; then
-            echo 'Run Build All on master.' >&2
+          if [ "$GITHUB_REF_TYPE" != branch ] || [ "$GITHUB_RUN_ATTEMPT" != 1 ]; then
+            echo 'Start a new Deploy run on a branch to allocate a fresh build number.' >&2
             exit 1
           fi
 
       # The App token lets the release PR trigger Flutter CI without manual approval.
       - name: Create release App token
+        if: github.ref == 'refs/heads/master'
         id: app_token
         uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
@@ -62,9 +73,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: master
+          ref: ${{ github.ref == 'refs/heads/master' && 'master' || github.sha }}
           fetch-depth: 0
-          token: ${{ steps.app_token.outputs.token }}
+          token: ${{ steps.app_token.outputs.token || github.token }}
+          persist-credentials: ${{ github.ref == 'refs/heads/master' }}
 
       - name: Set up Flutter
         uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
@@ -79,23 +91,41 @@ jobs:
       - name: Install dependencies
         run: flutter pub get --enforce-lockfile
 
-      - name: Init git config
+      - name: Set deployment version
+        id: version
+        env:
+          BUMP_TYPE: ${{ inputs.bump_type }}
+          # Last build before Deploy. Increase the offset if the workflow counter resets.
+          BUILD_NUMBER_OFFSET: ${{ vars.BUILD_NUMBER_OFFSET || '180' }}
         run: |
-          git config --local user.name 'tokobus-release-bot[bot]'
-          git config --local user.email '371330465+tokobus-release-bot[bot]@users.noreply.github.com'
-
-      - name: Bump up version
-        run: |
-          echo choice: ${{ inputs.bump_type }}
-          dart run cider bump ${{ inputs.bump_type }} --bump-build
-          echo "VERSION_NAME=$(dart run cider version | grep -o -E "([0-9]+\.){1}[0-9]+(\.[0-9]+)?")" >> $GITHUB_ENV
-          echo "VERSION_FULL=$(dart run cider version)" >> $GITHUB_ENV
+          set -euo pipefail
+          [[ "$BUILD_NUMBER_OFFSET" =~ ^(0|[1-9][0-9]{0,9})$ ]]
+          number=$((BUILD_NUMBER_OFFSET + GITHUB_RUN_NUMBER))
+          current=$(dart run cider version)
+          [[ "$current" =~ ^[0-9]+\.[0-9]+\.[0-9]+\+[0-9]+$ ]]
+          if (( number <= ${current##*+} || number > 2100000000 )); then
+            echo "Invalid build number $number for $current. Check BUILD_NUMBER_OFFSET." >&2
+            exit 1
+          fi
+          case "$BUMP_TYPE" in
+            major|minor|patch) dart run cider bump "$BUMP_TYPE" --build="$number" ;;
+            build) dart run cider version "${current%+*}+$number" ;;
+            *) exit 1 ;;
+          esac
+          version=$(dart run cider version)
+          [[ "$version" == *"+$number" ]]
+          echo "VERSION_FULL=$version" >> "$GITHUB_ENV"
+          echo "VERSION_NAME=${version%+*}" >> "$GITHUB_OUTPUT"
+          echo "BUILD_NUMBER=$number" >> "$GITHUB_OUTPUT"
 
       - name: Create release PR
+        if: github.ref == 'refs/heads/master'
         env:
           GH_TOKEN: ${{ steps.app_token.outputs.token }}
         run: |
           set -euo pipefail
+          git config --local user.name 'tokobus-release-bot[bot]'
+          git config --local user.email '371330465+tokobus-release-bot[bot]@users.noreply.github.com'
           branch="release/v$VERSION_FULL-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           git switch -c "$branch"
           git add pubspec.yaml
@@ -104,14 +134,14 @@ jobs:
           git push -u origin "$branch"
           pr=$(gh pr create --base master --head "$branch" \
             --title "chore(release): バージョン番号を$VERSION_FULLに変更" \
-            --body "Build All によるバージョン更新です。test 成功後に自動マージし、選択した配信先へ配信します。")
+            --body "Deploy によるバージョン更新です。test 成功後に自動マージし、選択した配信先へ配信します。")
           echo "RELEASE_PR=$pr" >> "$GITHUB_ENV"
           echo "RELEASE_HEAD=$head" >> "$GITHUB_ENV"
           echo "Release PR: $pr" >> "$GITHUB_STEP_SUMMARY"
           gh pr merge "$pr" --auto --squash --match-head-commit "$head"
 
       - name: Wait for release PR and check out merged commit
-        id: commit_id
+        if: github.ref == 'refs/heads/master'
         run: |
           set -euo pipefail
           # Wait at most 20 minutes. Abort rather than deploy a different commit.
@@ -132,7 +162,6 @@ jobs:
                   echo 'Merged version does not match the requested release.' >&2
                   exit 1
                 fi
-                echo "COMMIT_ID=$commit" >> "$GITHUB_OUTPUT"
                 echo "COMMIT_ID=$commit" >> "$GITHUB_ENV"
                 exit 0
                 ;;
@@ -158,56 +187,47 @@ jobs:
           GH_TOKEN: ${{ steps.app_token.outputs.token }}
         run: |
           if [ "$(gh pr view "$RELEASE_PR" --json state --jq .state)" = OPEN ]; then
-            gh pr close "$RELEASE_PR" --comment "Build All was stopped before merge; no release will be built."
+            gh pr close "$RELEASE_PR" --comment "Deploy was stopped before merge; no release will be built."
           fi
 
-      - name: Check previous release version name
-        if: inputs.tag_and_release_note
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Record deployment
+        id: deployment
         run: |
-          echo "PREV_VERSION_NAME=$(gh release list --limit 1 | grep -o -E "([0-9]+\.){1}[0-9]+(\.[0-9]+)?" | head -n1)" >> $GITHUB_ENV
+          if [ "$GITHUB_REF" != refs/heads/master ]; then
+            COMMIT_ID=$GITHUB_SHA
+          fi
+          test "$(git rev-parse HEAD)" = "$COMMIT_ID"
+          echo "COMMIT_ID=$COMMIT_ID" >> "$GITHUB_OUTPUT"
+          echo "Deploy $VERSION_FULL from $COMMIT_ID" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Delete previous release if version number is same
-        if: |
-          inputs.tag_and_release_note &&
-          env.VERSION_NAME == env.PREV_VERSION_NAME
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh release delete v$PREV_VERSION_NAME
-          git push origin --delete v$PREV_VERSION_NAME
-          git tag -d v$PREV_VERSION_NAME
-
-      - name: Create tag and release note
-        if: inputs.tag_and_release_note
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh release create v$VERSION_NAME --target "$COMMIT_ID" --generate-notes
-
-  build_ios:
-    needs: [ build_all ]
+  ios:
+    needs: prepare
     if: |
       inputs.target == 'all' ||
       inputs.target == 'ios'
-    uses: ./.github/workflows/build_ios.yml
+    uses: ./.github/workflows/deploy-ios.yml
     with:
-      COMMIT_ID: ${{ needs.build_all.outputs.COMMIT_ID }}
+      COMMIT_ID: ${{ needs.prepare.outputs.COMMIT_ID }}
+      VERSION_NAME: ${{ needs.prepare.outputs.VERSION_NAME }}
+      BUILD_NUMBER: ${{ needs.prepare.outputs.BUILD_NUMBER }}
+      APP_ENV: ${{ needs.prepare.outputs.APP_ENV }}
     secrets:
       APPLE_API_AUTHKEY_P8_BASE64: ${{ secrets.APPLE_API_AUTHKEY_P8_BASE64 }}
       APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
       APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
       APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
 
-  build_appbundle:
-    needs: [ build_all ]
+  android:
+    needs: prepare
     if: |
       inputs.target == 'all' ||
-      inputs.target == 'appbundle'
-    uses: ./.github/workflows/build_appbundle.yml
+      inputs.target == 'android'
+    uses: ./.github/workflows/deploy-android.yml
     with:
-      COMMIT_ID: ${{ needs.build_all.outputs.COMMIT_ID }}
+      COMMIT_ID: ${{ needs.prepare.outputs.COMMIT_ID }}
+      VERSION_NAME: ${{ needs.prepare.outputs.VERSION_NAME }}
+      BUILD_NUMBER: ${{ needs.prepare.outputs.BUILD_NUMBER }}
+      APP_ENV: ${{ needs.prepare.outputs.APP_ENV }}
     secrets:
       ANDROID_ACCOUNT_KEY_JSON: ${{ secrets.ANDROID_ACCOUNT_KEY_JSON }}
       ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
@@ -215,12 +235,38 @@ jobs:
       ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
       ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
 
-  # Deploy the release commit directly to app/.
-  build_web:
-    needs: [ build_all ]
+  web:
+    needs: [prepare, ios, android]
+    # An unselected mobile job is skipped. Require success for every selected target.
+    if: >-
+      ${{ !cancelled() && github.ref == 'refs/heads/master' &&
+      needs.prepare.result == 'success' &&
+      (inputs.target == 'android' || needs.ios.result == 'success') &&
+      (inputs.target == 'ios' || needs.android.result == 'success') }}
     permissions:
       contents: write
-    uses: ./.github/workflows/build_web.yml
+    uses: ./.github/workflows/deploy-web.yml
     with:
-      COMMIT_ID: ${{ needs.build_all.outputs.COMMIT_ID }}
-      DEPLOY_TARGET: app
+      COMMIT_ID: ${{ needs.prepare.outputs.COMMIT_ID }}
+
+  release:
+    needs: [prepare, web]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/master' && needs.web.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Create GitHub Release for a new tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ needs.prepare.outputs.VERSION_NAME }}
+          COMMIT_ID: ${{ needs.prepare.outputs.COMMIT_ID }}
+        run: |
+          set -euo pipefail
+          refs=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG")
+          if jq -e --arg ref "refs/tags/$TAG" 'any(.[]; .ref == $ref)' <<< "$refs" > /dev/null; then
+            echo "$TAG already exists. Keeping its original commit." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$COMMIT_ID" --generate-notes
