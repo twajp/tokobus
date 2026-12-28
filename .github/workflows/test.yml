@@ -2,9 +2,8 @@ name: Flutter CI
 
 on:
   push:
-    branches: [ master ] # 複数PRを同時にマージしたとき等のため
+    branches: [ master ]
   pull_request:
-    branches: [ master ] # masterへのPRにのみテストを実行
 
 permissions:
   contents: read
