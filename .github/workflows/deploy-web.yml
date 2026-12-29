@@ -18,7 +18,7 @@ defaults:
     shell: bash
 
 jobs:
-  deploy_web:
+  deploy-web:
     if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     timeout-minutes: 30
