@@ -1,0 +1,156 @@
+name: Capture iOS Screenshots (Experiment)
+
+on:
+  push:
+    branches: [experiment/iphone-duo-screenshots]
+    paths: [.github/workflows/capture_screenshots.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  capture_ios:
+    runs-on: xcode-27
+    timeout-minutes: 40
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Xcode 27.1
+        uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
+        with:
+          xcode-version: '27.1'
+
+      - name: Inspect simulator environment
+        run: |
+          mkdir -p screenshots
+          xcodebuild -version
+          xcrun simctl list runtimes
+          xcrun simctl list devicetypes
+          xcrun simctl list devices available
+
+          runtime=com.apple.CoreSimulator.SimRuntime.iOS-27-1
+          if ! xcrun simctl list runtimes -j | jq -e --arg runtime "$runtime" '.runtimes[] | select(.identifier == $runtime and .isAvailable)' > /dev/null; then
+            xcodebuild -downloadPlatform iOS -buildVersion 27.1
+          fi
+          device_type=$(xcrun simctl list devicetypes -j | jq -er '.devicetypes[] | select(.name == "iPhone Duo") | .identifier' | head -n 1)
+          udid=$(xcrun simctl list devices available -j | jq -r --arg runtime "$runtime" 'first(.devices[$runtime][]? | select(.name == "iPhone Duo") | .udid) // empty')
+          if [[ -z "$udid" ]]; then
+            udid=$(xcrun simctl create "iPhone Duo" "$device_type" "$runtime")
+          fi
+          echo "SIMULATOR_UDID=$udid" >> "$GITHUB_ENV"
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
+        with:
+          channel: stable
+          flutter-version-file: .fvmrc
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get --enforce-lockfile
+
+      - name: Build simulator app
+        run: flutter build ios --simulator --debug --no-pub
+
+      - name: Boot simulator and install app
+        run: |
+          xcrun simctl bootstatus "$SIMULATOR_UDID" -b
+          app=build/ios/iphonesimulator/Runner.app
+          bundle=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Info.plist")
+          xcrun simctl install "$SIMULATOR_UDID" "$app"
+          echo "APP_BUNDLE_ID=$bundle" >> "$GITHUB_ENV"
+
+          # Skip onboarding and use system appearance on this temporary simulator.
+          data=$(xcrun simctl get_app_container "$SIMULATOR_UDID" "$bundle" data)
+          mkdir -p "$data/Library/Preferences"
+          defaults write "$data/Library/Preferences/$bundle" flutter.lastShownBuild -int 999999
+          defaults write "$data/Library/Preferences/$bundle" flutter.themeMode -int 2
+          xcrun simctl status_bar "$SIMULATOR_UDID" override --time '9:41' --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState unplugged --batteryLevel 100 || true
+          xcrun simctl ui "$SIMULATOR_UDID" appearance light
+          xcrun simctl launch "$SIMULATOR_UDID" "$bundle" -AppleLanguages '(ja)' -AppleLocale ja_JP
+          sleep 15
+
+      - name: Capture initial simulator displays
+        run: |
+          xcrun simctl io "$SIMULATOR_UDID" enumerate | tee screenshots/displays.txt
+          for display in 1 3; do
+            xcrun simctl io "$SIMULATOR_UDID" screenshot --type=jpeg --display="$display" "screenshots/initial-display-$display.jpg" || true
+          done
+
+      - name: Build experimental hinge utility
+        run: |
+          # Pinned upstream revision. The hinge command runs on the simulator
+          # without requiring DeviceHub or host Accessibility permissions.
+          git init "$RUNNER_TEMP/devicehubctl"
+          git -C "$RUNNER_TEMP/devicehubctl" remote add origin https://github.com/ChrisThoma/devicehubctl.git
+          git -C "$RUNNER_TEMP/devicehubctl" fetch --depth 1 origin 1d7fafd80034886760a6c32b90b7f33477c574b5
+          git -C "$RUNNER_TEMP/devicehubctl" checkout --detach FETCH_HEAD
+          swift build --package-path "$RUNNER_TEMP/devicehubctl" -c release
+          bin=$(swift build --package-path "$RUNNER_TEMP/devicehubctl" -c release --show-bin-path)
+          echo "$bin" >> "$GITHUB_PATH"
+
+      - name: Capture folded and unfolded screens
+        run: |
+          devicehubctl "$SIMULATOR_UDID" hinge 0 2
+          sleep 5
+          xcrun simctl io "$SIMULATOR_UDID" screenshot --type=jpeg --display=1 screenshots/outer-light.jpg
+          xcrun simctl ui "$SIMULATOR_UDID" appearance dark
+          sleep 3
+          xcrun simctl io "$SIMULATOR_UDID" screenshot --type=jpeg --display=1 screenshots/outer-dark.jpg
+
+          devicehubctl "$SIMULATOR_UDID" hinge 180 2
+          sleep 5
+          xcrun simctl io "$SIMULATOR_UDID" screenshot --type=jpeg --display=3 screenshots/inner-dark.jpg
+          xcrun simctl ui "$SIMULATOR_UDID" appearance light
+          sleep 3
+          xcrun simctl io "$SIMULATOR_UDID" screenshot --type=jpeg --display=3 screenshots/inner-light.jpg
+
+      - name: Verify captured image dimensions and brightness
+        run: |
+          cat > "$RUNNER_TEMP/verify-screenshots.swift" <<'SWIFT'
+          import AppKit
+          import Foundation
+
+          for path in CommandLine.arguments.dropFirst() {
+              guard let image = NSBitmapImageRep(contentsOfFile: path) else {
+                  fatalError("Cannot read " + path)
+              }
+              let w = image.pixelsWide
+              let h = image.pixelsHigh
+              let expected = path.contains("/outer-") ? [1398, 2034] : [2007, 2853]
+              guard [w, h].sorted() == expected else {
+                  fatalError("Unexpected dimensions for " + path + ": " + String(w) + "x" + String(h))
+              }
+              var maxBrightness: CGFloat = 0
+              for y in stride(from: 0, to: h, by: max(h / 80, 1)) {
+                  for x in stride(from: 0, to: w, by: max(w / 80, 1)) {
+                      if let c = image.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) {
+                          maxBrightness = max(maxBrightness, max(c.redComponent, max(c.greenComponent, c.blueComponent)))
+                      }
+                  }
+              }
+              guard maxBrightness > 0.08 else {
+                  fatalError("Display appears inactive (black): " + path)
+              }
+              print(path + ": " + String(w) + "x" + String(h) + ", non-black")
+          }
+          SWIFT
+          swift "$RUNNER_TEMP/verify-screenshots.swift" screenshots/outer-*.jpg screenshots/inner-*.jpg
+
+      - name: Upload screenshots and diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: iphone-duo-screenshots
+          path: screenshots/
+          if-no-files-found: warn
+          retention-days: 14
