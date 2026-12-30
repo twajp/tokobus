@@ -1,10 +1,14 @@
-name: Capture iOS Screenshots (Experiment)
+name: Capture iOS Screenshots
 
 on:
-  push:
-    branches: [experiment/iphone-duo-screenshots]
-    paths: [.github/workflows/capture_screenshots.yml]
   workflow_dispatch:
+  push:
+    branches:
+      - '**'
+    paths:
+      - .github/workflows/capture_screenshots.yml
+      - .github/scripts/ios-screenshots/**
+      - '!.github/scripts/ios-screenshots/README.md'
 
 permissions:
   contents: read
@@ -12,6 +16,12 @@ permissions:
 defaults:
   run:
     shell: bash
+
+env:
+  XCODE_VERSION: '27.2'
+  IOS_VERSION: '27.2'
+  SCREENSHOT_SCRIPTS: .github/scripts/ios-screenshots
+  SCREENSHOT_TEST_BUNDLE: jp.twa.tokobus.screenshot-tests
 
 jobs:
   capture_ios:
@@ -27,63 +37,40 @@ jobs:
             slug: iphone-18-pro
             type: com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro
             runtime: com.apple.CoreSimulator.SimRuntime.iOS-27-2
-            os: '27.2'
           - name: iPhone 18 Pro Max
             slug: iphone-18-pro-max
             type: com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro-Max
             runtime: com.apple.CoreSimulator.SimRuntime.iOS-27-2
-            os: '27.2'
           - name: iPad Pro 13-inch (M5)
             slug: ipad-pro-13-inch-m5
             type: com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M5-12GB
             runtime: com.apple.CoreSimulator.SimRuntime.iOS-27-2
-            os: '27.2'
           - name: iPhone Duo
             slug: iphone-duo
             type: com.apple.CoreSimulator.SimDeviceType.iPhone-Duo
+            # Duo uses a device-specific runtime, even with the same iOS version.
             runtime: com.apple.CoreSimulator.SimRuntime.iOS-27-2-iPhone19-4
-            os: '27.2'
-
     env:
       DEVICE_NAME: ${{ matrix.device.name }}
       DEVICE_SLUG: ${{ matrix.device.slug }}
       DEVICE_TYPE: ${{ matrix.device.type }}
       IOS_RUNTIME: ${{ matrix.device.runtime }}
-      IOS_VERSION: ${{ matrix.device.os }}
-      SCREENSHOT_TEST_BUNDLE: jp.twa.tokobus.screenshot-tests
-
     steps:
       - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
 
-      - name: Set up Xcode ${{ matrix.device.os }}
-        uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
+      - name: Set up Xcode
+        uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90
         with:
-          xcode-version: ${{ matrix.device.os }}
+          xcode-version: ${{ env.XCODE_VERSION }}
 
-      - name: Inspect simulator environment
-        run: |
-          mkdir -p screenshots diagnostics
-          xcodebuild -version
-          xcrun simctl list runtimes
-          xcrun simctl list devicetypes
-          if ! xcrun simctl list runtimes -j | jq -e --arg runtime "$IOS_RUNTIME" '.runtimes[] | select(.identifier == $runtime and .isAvailable)' > /dev/null; then
-            xcodebuild -downloadPlatform iOS -buildVersion "$IOS_VERSION"
-          fi
-          xcrun simctl list runtimes -j | jq -e --arg runtime "$IOS_RUNTIME" '.runtimes[] | select(.identifier == $runtime and .isAvailable)' > /dev/null
-          udid=$(xcrun simctl list devices available -j | jq -r --arg runtime "$IOS_RUNTIME" --arg name "$DEVICE_NAME" --arg type "$DEVICE_TYPE" 'first(.devices[$runtime][]? | select(.name == $name or .deviceTypeIdentifier == $type) | .udid) // empty')
-          if [[ -z "$udid" ]]; then
-            udid=$(xcrun simctl create "$DEVICE_NAME" "$DEVICE_TYPE" "$IOS_RUNTIME")
-          fi
-          test -n "$udid"
-          echo "SIMULATOR_UDID=$udid" >> "$GITHUB_ENV"
-          printf '%s: %s (%s)\n' "$DEVICE_NAME" "$udid" "$IOS_RUNTIME" | tee diagnostics/selected-device.txt
-          xcrun simctl list devices available | tee diagnostics/devices.txt
+      - name: Prepare simulator
+        run: bash "$SCREENSHOT_SCRIPTS/prepare-simulator.sh"
 
       - name: Set up Flutter
-        uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
+        uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc
         with:
           channel: stable
           flutter-version-file: .fvmrc
@@ -94,28 +81,7 @@ jobs:
 
       - name: Build screenshot app
         run: |
-          # This entrypoint is generated only on the runner. Reuse the app
-          # unchanged, but omit the production portrait-only orientation lock.
-          cat > lib/screenshot_main.dart <<'DART'
-          import 'package:flutter/widgets.dart';
-          import 'package:package_info_plus/package_info_plus.dart';
-          import 'package:provider/provider.dart';
-          import 'package:shared_preferences/shared_preferences.dart';
-          import 'package:tokobus/main.dart' as app;
-          import 'package:tokobus/services/theme_provider.dart';
-
-          Future<void> main() async {
-            WidgetsFlutterBinding.ensureInitialized();
-            final prefs = await SharedPreferences.getInstance();
-            final info = await PackageInfo.fromPlatform();
-            final introSaved = await prefs.setInt('lastShownBuild', int.parse(info.buildNumber));
-            final themeSaved = await prefs.setInt('themeMode', ThemeModeOption.system.index);
-            if (!introSaved || !themeSaved) {
-              throw StateError('Could not initialize screenshot preferences');
-            }
-            runApp(ChangeNotifierProvider(create: (_) => ThemeProvider(), child: const app.MyApp()));
-          }
-          DART
+          cp "$SCREENSHOT_SCRIPTS/screenshot_main.dart" lib/screenshot_main.dart
           flutter build ios --simulator --debug --no-pub --target=lib/screenshot_main.dart
           bundle=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' build/ios/iphonesimulator/Runner.app/Info.plist)
           echo "APP_BUNDLE_ID=$bundle" >> "$GITHUB_ENV"
@@ -123,130 +89,12 @@ jobs:
       - name: Build Duo simulator pose helper
         if: matrix.device.slug == 'iphone-duo'
         run: |
-          # XCTest's orientation property does not rotate a Duo's real screen.
-          # Use the simulator vendor HID payloads documented and tested by
-          # Appium WebDriverAgent (https://github.com/appium/appium-ios/pull/81
-          # and https://github.com/appium/appium-ios/pull/156). The angle and
-          # orientation controls use the same transport. Simulator only;
-          # no changes to the Flutter app or its production entitlements.
-          cat > "$RUNNER_TEMP/duo-pose.m" <<'OBJC'
-          #import <Foundation/Foundation.h>
-          #import <dlfcn.h>
-          #import <mach/mach_time.h>
-
-          typedef CFDataRef (*EncodePayload)(CFTypeRef, CFOptionFlags);
-          typedef CFTypeRef (*NewVendorEvent)(CFAllocatorRef, uint64_t, uint32_t,
-                                              uint32_t, uint32_t, uint8_t *, CFIndex, uint32_t);
-          typedef CFTypeRef (*NewClient)(CFAllocatorRef);
-          typedef void (*SendEvent)(CFTypeRef, CFTypeRef);
-
-          int main(int argc, char **argv) {
-              @autoreleasepool {
-                  if (argc != 3) {
-                      fprintf(stderr, "usage: duo-pose hinge 0|180 OR duo-pose orientation portrait|landscape-left|landscape-right|pud\n");
-                      return 2;
-                  }
-                  NSString *operation = @(argv[1]), *argument = @(argv[2]);
-                  NSString *source = nil, *kind = nil;
-                  id value = nil;
-                  if ([operation isEqualToString:@"hinge"] &&
-                      [@[@"0", @"180"] containsObject:argument]) {
-                      source = @"hinge-slider-control";
-                      kind = @"range";
-                      value = @(argument.doubleValue);
-                  } else if ([operation isEqualToString:@"orientation"] &&
-                             [@[@"portrait", @"landscape-left", @"landscape-right", @"pud"] containsObject:argument]) {
-                      source = @"orientation-picker-control";
-                      kind = @"enum";
-                      value = argument;
-                  } else {
-                      fprintf(stderr, "Unsupported pose request\n");
-                      return 2;
-                  }
-
-                  void *iokit = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY);
-                  if (!iokit) {
-                      fprintf(stderr, "Cannot load simulator IOKit\n");
-                      return 1;
-                  }
-                  EncodePayload encode = (EncodePayload)dlsym(iokit, "IOCFSerialize");
-                  NewVendorEvent newEvent = (NewVendorEvent)dlsym(iokit, "IOHIDEventCreateVendorDefinedEvent");
-                  NewClient newClient = (NewClient)dlsym(iokit, "IOHIDEventSystemClientCreate");
-                  SendEvent send = (SendEvent)dlsym(iokit, "IOHIDEventSystemClientDispatchEvent");
-                  if (!encode || !newEvent || !newClient || !send) {
-                      fprintf(stderr, "Simulator HID APIs unavailable\n");
-                      return 1;
-                  }
-                  NSDictionary *message = @{
-                      @"provider": @"com.apple.Virtualization.VirtualMachines",
-                      @"source": source, @"type": kind, @"value": value
-                  };
-                  CFDataRef bytes = encode((__bridge CFTypeRef)message, 1);
-                  if (!bytes) {
-                      fprintf(stderr, "Cannot encode simulator HID payload\n");
-                      return 1;
-                  }
-                  CFTypeRef event = newEvent(kCFAllocatorDefault, mach_absolute_time(),
-                      0xff61, 0x5b, 0, (uint8_t *)CFDataGetBytePtr(bytes), CFDataGetLength(bytes), 0);
-                  CFRelease(bytes);
-                  CFTypeRef client = newClient(kCFAllocatorDefault);
-                  if (event && client) {
-                      send(client, event);
-                      [NSThread sleepForTimeInterval:0.5];
-                  }
-                  BOOL submitted = event && client;
-                  if (event) CFRelease(event);
-                  if (client) CFRelease(client);
-                  fprintf(stderr, "%s %s: %s\n", argv[1], argv[2], submitted ? "submitted" : "failed");
-                  return submitted ? 0 : 1;
-              }
-          }
-          OBJC
-
-          cat > "$RUNNER_TEMP/duo-pose-entitlements.plist" <<'PLIST'
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0">
-          <dict>
-            <key>com.apple.private.hid.client.admin</key><true/>
-            <key>com.apple.private.hid.client.event-dispatch</key><true/>
-          </dict>
-          </plist>
-          PLIST
           xcrun --sdk iphonesimulator clang -fobjc-arc -arch arm64 \
             -mios-simulator-version-min=27.1 -framework Foundation \
-            "-Wl,-sectcreate,__TEXT,__entitlements,$RUNNER_TEMP/duo-pose-entitlements.plist" \
-            "$RUNNER_TEMP/duo-pose.m" -o "$RUNNER_TEMP/duo-pose"
+            "-Wl,-sectcreate,__TEXT,__entitlements,$SCREENSHOT_SCRIPTS/duo-pose-entitlements.plist" \
+            "$SCREENSHOT_SCRIPTS/duo-pose.m" -o "$RUNNER_TEMP/duo-pose"
           codesign -s - -f "$RUNNER_TEMP/duo-pose"
-
-          cat > "$RUNNER_TEMP/check-duo-image.swift" <<'SWIFT'
-          import AppKit
-          import Foundation
-
-          let path = CommandLine.arguments[1]
-          let orientation = CommandLine.arguments[2]
-          let display = CommandLine.arguments[3]
-          guard let data = FileManager.default.contents(atPath: path),
-              let image = NSBitmapImageRep(data: data) else {
-            print("Unreadable screenshot: " + path)
-            exit(1)
-          }
-          let w = image.pixelsWide, h = image.pixelsHigh
-          let expected = display == "1" ? [1398, 2034] : [2007, 2853]
-          let correctSize = [w, h].sorted() == expected
-          let correctOrientation = orientation == "portrait" ? w < h : w > h
-          var maxBrightness: CGFloat = 0
-          for y in stride(from: 0, to: h, by: max(h / 32, 1)) {
-            for x in stride(from: 0, to: w, by: max(w / 32, 1)) {
-                if let color = image.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) {
-                    maxBrightness = max(maxBrightness, max(color.redComponent, max(color.greenComponent, color.blueComponent)))
-                }
-            }
-          }
-          print("Display \(display): \(w)x\(h), requested \(orientation), brightness \(maxBrightness)")
-          exit(correctSize && correctOrientation && maxBrightness > 0.08 ? 0 : 1)
-          SWIFT
-          swiftc "$RUNNER_TEMP/check-duo-image.swift" -o "$RUNNER_TEMP/check-duo-image"
+          swiftc "$SCREENSHOT_SCRIPTS/check-duo-image.swift" -o "$RUNNER_TEMP/check-duo-image"
 
       - name: Boot selected simulator
         timeout-minutes: 12
@@ -254,148 +102,13 @@ jobs:
           echo "Booting $DEVICE_NAME ($SIMULATOR_UDID)"
           xcrun simctl bootstatus "$SIMULATOR_UDID" -b | tee diagnostics/boot.log
 
-      - name: Capture initial screenshots
+      - name: Capture portrait and Duo screenshots
         timeout-minutes: 18
-        run: |
-          set -euo pipefail
-          # Shared runner-only helpers; preserve the same folder structure
-          # in both orientation artifacts.
-          cat > "$RUNNER_TEMP/capture-screenshots.sh" <<'BASH'
-          # Bound each simulator operation independently: a stalled display
-          # query or screenshot must not consume the entire job timeout.
-          run_bounded() {
-            python3 - "$@" <<'PYTHON'
-          import shlex
-          import subprocess
-          import sys
-
-          timeout = int(sys.argv[1])
-          command = sys.argv[2:]
-          print(f"Running (timeout {timeout}s): {shlex.join(command)}", file=sys.stderr, flush=True)
-          try:
-              raise SystemExit(subprocess.run(command, timeout=timeout).returncode)
-          except subprocess.TimeoutExpired:
-              print(f"Command timed out after {timeout}s: {shlex.join(command)}", file=sys.stderr, flush=True)
-              raise SystemExit(124)
-          PYTHON
-          }
-
-          retry_command() {
-            local timeout=$1
-            shift
-            local attempt
-            for attempt in 1 2; do
-              if run_bounded "$timeout" "$@"; then return 0; fi
-              echo "Command failed (attempt $attempt/2): $*" >&2
-              if [[ "$attempt" == 1 ]]; then sleep 5; fi
-            done
-            return 1
-          }
-
-          launch_app() {
-            retry_command 75 xcrun simctl ui "$SIMULATOR_UDID" appearance light || return 1
-            retry_command 90 xcrun simctl launch --terminate-running-process "$SIMULATOR_UDID" "$APP_BUNDLE_ID" -AppleLanguages '(ja)' -AppleLocale ja_JP || return 1
-            sleep 12
-          }
-
-          capture_pair() {
-            local folder=$1 orientation=$2 display=$3
-            local appearance file temporary
-            mkdir -p "screenshots/$orientation/$folder" || return 1
-            for appearance in light dark; do
-              file="screenshots/$orientation/$folder/$orientation-$appearance.png"
-              echo "Capturing $folder/$orientation-$appearance.png"
-              retry_command 75 xcrun simctl ui "$SIMULATOR_UDID" appearance "$appearance" || return 1
-              sleep 4
-              if [[ "$display" == default ]]; then
-                retry_command 75 xcrun simctl io "$SIMULATOR_UDID" screenshot --type=png "$file" || return 1
-              else
-                # Never publish a Duo screenshot with the wrong orientation
-                # or an inactive display, even if simctl returned success.
-                temporary="$RUNNER_TEMP/duo-$display-$orientation-$appearance.png"
-                rm -f "$temporary"
-                retry_command 75 xcrun simctl io "$SIMULATOR_UDID" screenshot --type=png --display="$display" "$temporary" || return 1
-                "$RUNNER_TEMP/check-duo-image" "$temporary" "$orientation" "$display" || return 1
-                mv -f "$temporary" "$file" || return 1
-              fi
-              test -s "$file" || return 1
-              echo "Saved $file"
-            done
-          }
-          duo_pose() {
-            retry_command 60 xcrun simctl spawn "$SIMULATOR_UDID" "$RUNNER_TEMP/duo-pose" "$@"
-          }
-
-          duo_probe() {
-            local orientation=$1 display=$2
-            local probe="$RUNNER_TEMP/duo-orientation-probe.png"
-            rm -f "$probe"
-            run_bounded 45 xcrun simctl io "$SIMULATOR_UDID" screenshot --type=png --display="$display" "$probe" &&
-              "$RUNNER_TEMP/check-duo-image" "$probe" "$orientation" "$display"
-          }
-
-          select_duo_orientation() {
-            local orientation=$1 display=$2 folder=$3
-            local candidate
-            # The inner panel is a quarter turn relative to the cover.
-            # Appium PR #81/#156 confirms these physical panel mappings.
-            local candidates
-            if [[ "$display" == 1 && "$orientation" == portrait ]]; then
-              candidates=(portrait)
-            elif [[ "$display" == 1 && "$orientation" == landscape ]]; then
-              candidates=(landscape-left landscape-right)
-            elif [[ "$display" == 3 && "$orientation" == portrait ]]; then
-              candidates=(landscape-left landscape-right)
-            else
-              candidates=(portrait pud)
-            fi
-            if duo_probe "$orientation" "$display"; then return 0; fi
-            for candidate in "${candidates[@]}"; do
-              # Only a live screenshot of the required physical dimensions
-              # proves rotation; a successfully posted event alone does not.
-              if duo_pose orientation "$candidate"; then
-                sleep 7
-                if duo_probe "$orientation" "$display"; then return 0; fi
-              fi
-            done
-            echo "::error::Duo display $display did not reach $orientation"
-            run_bounded 30 xcrun simctl spawn "$SIMULATOR_UDID" log show --last 10m --style compact --predicate 'process == "SpringBoard" AND eventMessage CONTAINS "currentPose:"' > "diagnostics/duo-${folder##*/}-$orientation-poses.log" 2>&1 || true
-            return 1
-          }
-
-          capture_duo_display() {
-            local folder=$1 display=$2 angle=$3
-            local orientation failed=0
-            duo_pose hinge "$angle" || return 1
-            sleep 8
-            launch_app || return 1
-            for orientation in portrait landscape; do
-              if select_duo_orientation "$orientation" "$display" "$folder" &&
-                 capture_pair "$folder" "$orientation" "$display"; then
-                echo "Verified capture: $folder $orientation"
-              else
-                failed=1
-              fi
-            done
-            return "$failed"
-          }
-          BASH
-
-          source "$RUNNER_TEMP/capture-screenshots.sh"
-          run_bounded 45 xcrun simctl status_bar "$SIMULATOR_UDID" override --time '9:41' --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 100 || true
-          retry_command 120 xcrun simctl install "$SIMULATOR_UDID" build/ios/iphonesimulator/Runner.app
-          if [[ "$DEVICE_SLUG" == iphone-duo ]]; then
-            failed=0
-            capture_duo_display "$DEVICE_SLUG/outer" 1 0 || failed=1
-            capture_duo_display "$DEVICE_SLUG/inner" 3 180 || failed=1
-            exit "$failed"
-          fi
-          launch_app
-          capture_pair "$DEVICE_SLUG" portrait default
+        run: bash "$SCREENSHOT_SCRIPTS/capture.sh" initial
 
       - name: Upload portrait screenshots
         if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: ios-screenshots-${{ matrix.device.slug }}-portrait
           path: screenshots/portrait/
@@ -404,170 +117,18 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-      - name: Prepare headless orientation test
+      - name: Prepare landscape orientation test
         if: matrix.device.slug != 'iphone-duo'
-        run: |
-          # XCTest is needed only for the physical landscape rotation.
-          # App launch and screenshot capture are handled directly by simctl.
-          mkdir -p ios/ScreenshotUITests
-          cat > ios/ScreenshotUITests/ScreenshotUITests.swift <<'SWIFT'
-          import Foundation
-          import XCTest
-          import UIKit
-
-          final class ScreenshotUITests: XCTestCase {
-              @MainActor
-              func testCapture() throws {
-                  continueAfterFailure = false
-                  executionTimeAllowance = 1200
-                  let control = try FileManager.default.url(
-                      for: .documentDirectory, in: .userDomainMask,
-                      appropriateFor: nil, create: true
-                  ).appendingPathComponent("capture-control", isDirectory: true)
-                  try FileManager.default.createDirectory(at: control, withIntermediateDirectories: true)
-                  XCUIDevice.shared.orientation = .landscapeLeft
-                  Thread.sleep(forTimeInterval: 5)
-                  try Data().write(to: control.appendingPathComponent("ready-landscape"), options: .atomic)
-                  let ack = control.appendingPathComponent("ack-landscape")
-                  let deadline = Date().addingTimeInterval(600)
-                  while !FileManager.default.fileExists(atPath: ack.path), Date() < deadline {
-                      Thread.sleep(forTimeInterval: 0.5)
-                  }
-                  XCTAssertTrue(FileManager.default.fileExists(atPath: ack.path), "Landscape capture timed out")
-              }
-          }
-          SWIFT
-
-          # Xcodeproj is normally preinstalled with CocoaPods on macOS runners.
-          ruby -e 'require "xcodeproj"' || gem install xcodeproj --version 1.27.0 --no-document
-          ruby <<'RUBY'
-          require 'xcodeproj'
-          require 'rexml/document'
-          project_path = 'ios/Runner.xcodeproj'
-          project = Xcodeproj::Project.open(project_path)
-          app = project.targets.find { |target| target.name == 'Runner' }
-          abort 'Runner target not found' unless app
-          test = project.new_target(:ui_test_bundle, 'ScreenshotUITests', :ios, '16.4')
-          test.add_dependency(app)
-          group = project.main_group.new_group('ScreenshotUITests', 'ScreenshotUITests')
-          test.add_file_references([group.new_file('ScreenshotUITests.swift')])
-          test.build_configurations.each do |config|
-            settings = config.build_settings
-            # Keep the generated test wrapper and executable names nonempty.
-            settings['PRODUCT_NAME'] = 'ScreenshotUITests'
-            settings['PRODUCT_MODULE_NAME'] = 'ScreenshotUITests'
-            settings['EXECUTABLE_NAME'] = 'ScreenshotUITests'
-            settings['PRODUCT_BUNDLE_IDENTIFIER'] = ENV.fetch('SCREENSHOT_TEST_BUNDLE')
-            settings['GENERATE_INFOPLIST_FILE'] = 'YES'
-            settings['TEST_TARGET_NAME'] = 'Runner'
-            settings['TARGETED_DEVICE_FAMILY'] = '1,2'
-            settings['SWIFT_VERSION'] = '5.0'
-            settings['CODE_SIGN_STYLE'] = 'Automatic'
-            settings['LD_RUNPATH_SEARCH_PATHS'] = ['$(inherited)', '@executable_path/Frameworks', '@loader_path/Frameworks']
-          end
-          attributes = project.root_object.attributes
-          attributes['TargetAttributes'] ||= {}
-          attributes['TargetAttributes'][test.uuid] = { 'TestTargetID' => app.uuid }
-          project.save
-
-          # Preserve the Flutter scheme's build preparation, but run only the
-          # generated UI test rather than the project's ordinary unit tests.
-          scheme_dir = File.join(project_path, 'xcshareddata', 'xcschemes')
-          doc = REXML::Document.new(File.read(File.join(scheme_dir, 'Runner.xcscheme')))
-          testables = doc.elements['Scheme/TestAction/Testables']
-          testables.elements.to_a.each { |element| testables.delete_element(element) }
-          ref = testables.add_element('TestableReference', {'skipped' => 'NO', 'parallelizable' => 'NO'})
-          ref.add_element('BuildableReference', {
-            'BuildableIdentifier' => 'primary',
-            'BlueprintIdentifier' => test.uuid,
-            'BuildableName' => 'ScreenshotUITests.xctest',
-            'BlueprintName' => test.name,
-            'ReferencedContainer' => 'container:Runner.xcodeproj'
-          })
-          File.open(File.join(scheme_dir, 'ScreenshotUITests.xcscheme'), 'w') { |file| doc.write(file, 2) }
-          RUBY
-
-          xcodebuild build-for-testing \
-            -workspace ios/Runner.xcworkspace \
-            -scheme ScreenshotUITests \
-            -configuration Debug \
-            -destination 'generic/platform=iOS Simulator' \
-            -derivedDataPath "$RUNNER_TEMP/screenshot-build" \
-            -parallel-testing-enabled NO \
-            -jobs 2 \
-            FLUTTER_TARGET=lib/screenshot_main.dart ARCHS=arm64 \
-            > diagnostics/build-for-testing.log 2>&1 || { tail -n 120 diagnostics/build-for-testing.log; exit 1; }
-
-          xctestrun=$(find "$RUNNER_TEMP/screenshot-build/Build/Products" -name '*.xctestrun' -print -quit)
-          test -n "$xctestrun"
-          echo "SCREENSHOT_XCTESTRUN=$xctestrun" >> "$GITHUB_ENV"
-          test_runner=$(find "$RUNNER_TEMP/screenshot-build/Build/Products" -type d -name 'ScreenshotUITests-Runner.app' -print -quit)
-          test -n "$test_runner"
-          runner_bundle=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$test_runner/Info.plist")
-          echo "SCREENSHOT_RUNNER_BUNDLE=$runner_bundle" >> "$GITHUB_ENV"
+        run: bash "$SCREENSHOT_SCRIPTS/prepare-xctest.sh"
 
       - name: Capture landscape screenshots
         if: matrix.device.slug != 'iphone-duo'
         timeout-minutes: 30
-        run: |
-          set -euo pipefail
-          source "$RUNNER_TEMP/capture-screenshots.sh"
-          udid=$SIMULATOR_UDID
-          slug=$DEVICE_SLUG
-          test_pid=
-          tail_pid=
-          cleanup() {
-            if [[ -n "$test_pid" ]]; then kill "$test_pid" 2>/dev/null || true; fi
-            if [[ -n "$tail_pid" ]]; then kill "$tail_pid" 2>/dev/null || true; fi
-          }
-          trap cleanup EXIT
-
-          wait_for_ready() {
-            echo "Waiting for XCTest: landscape"
-            local deadline=$((SECONDS + 720))
-            local container
-            while (( SECONDS < deadline )); do
-              container=$(run_bounded 30 xcrun simctl get_app_container "$udid" "$SCREENSHOT_RUNNER_BUNDLE" data 2>/dev/null || true)
-              if [[ -n "$container" && -f "$container/Documents/capture-control/ready-landscape" ]]; then
-                control="$container/Documents/capture-control"
-                echo "XCTest ready: landscape"
-                return 0
-              fi
-              if ! kill -0 "$test_pid" 2>/dev/null; then
-                echo "UI test exited before landscape was ready"
-                tail -n 100 "diagnostics/$slug-xctest.log"
-                return 1
-              fi
-              sleep 2
-            done
-            echo "Timed out waiting for $slug landscape"
-            tail -n 100 "diagnostics/$slug-xctest.log"
-            return 1
-          }
-
-          echo "Starting XCTest on $DEVICE_NAME"
-          log="diagnostics/$slug-xctest.log"
-          : > "$log"
-          tail -n +1 -F "$log" &
-          tail_pid=$!
-          xcodebuild test-without-building \
-            -xctestrun "$SCREENSHOT_XCTESTRUN" \
-            -destination "platform=iOS Simulator,id=$udid" \
-            -parallel-testing-enabled NO \
-            -resultBundlePath "$RUNNER_TEMP/$slug.xcresult" \
-            > "$log" 2>&1 &
-          test_pid=$!
-
-          wait_for_ready
-          launch_app
-          capture_pair "$slug" landscape default
-          touch "$control/ack-landscape"
-          wait "$test_pid" || { tail -n 100 "$log"; exit 1; }
-          test_pid=
+        run: bash "$SCREENSHOT_SCRIPTS/capture.sh" landscape
 
       - name: Upload landscape screenshots
         if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: ios-screenshots-${{ matrix.device.slug }}-landscape
           path: screenshots/landscape/
@@ -578,68 +139,14 @@ jobs:
 
       - name: Verify device screenshots
         run: |
-          cat > "$RUNNER_TEMP/verify-screenshots.swift" <<'SWIFT'
-          import AppKit
-          import Foundation
-
-          let slug = CommandLine.arguments[1]
-          let folders = slug == "iphone-duo" ? ["iphone-duo/outer", "iphone-duo/inner"] : [slug]
-          var count = 0
-          for folder in folders {
-              var portraitSize: [Int]?
-              for orientation in ["portrait", "landscape"] {
-                  var lightMean: CGFloat?
-                  for appearance in ["light", "dark"] {
-                      let path = "screenshots/\(orientation)/\(folder)/\(orientation)-\(appearance).png"
-                      guard let data = FileManager.default.contents(atPath: path),
-                            let image = NSBitmapImageRep(data: data) else {
-                          fatalError("Missing or unreadable screenshot: " + path)
-                      }
-                      let w = image.pixelsWide, h = image.pixelsHigh
-                      guard orientation == "portrait" ? w < h : w > h else {
-                          fatalError("Incorrect screenshot orientation: \(path) (\(w)x\(h))")
-                      }
-                      let size = [w, h].sorted()
-                      if let previous = portraitSize {
-                          guard size == previous else { fatalError("Inconsistent screenshot dimensions: " + path) }
-                      } else { portraitSize = size }
-                      if folder == "iphone-duo/outer" {
-                          guard size == [1398, 2034] else { fatalError("Incorrect outer display: " + path) }
-                      } else if folder == "iphone-duo/inner" {
-                          guard size == [2007, 2853] else { fatalError("Incorrect inner display: " + path) }
-                      }
-                      var maxBrightness: CGFloat = 0, sum: CGFloat = 0
-                      var samples = 0
-                      for y in stride(from: 0, to: h, by: max(h / 80, 1)) {
-                          for x in stride(from: 0, to: w, by: max(w / 80, 1)) {
-                              if let color = image.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) {
-                                  maxBrightness = max(maxBrightness, max(color.redComponent, max(color.greenComponent, color.blueComponent)))
-                                  sum += (color.redComponent + color.greenComponent + color.blueComponent) / 3
-                                  samples += 1
-                              }
-                          }
-                      }
-                      guard samples > 0, maxBrightness > 0.08 else { fatalError("Inactive display: " + path) }
-                      let mean = sum / CGFloat(samples)
-                      if appearance == "light" { lightMean = mean }
-                      else {
-                          guard let lightMean, lightMean > mean + 0.1 else { fatalError("Appearance did not change: " + path) }
-                      }
-                      count += 1
-                      print("\(path): \(w)x\(h), mean brightness \(mean)")
-                  }
-              }
-          }
-          guard count == folders.count * 4 else { fatalError("Missing images: \(count)") }
-          SWIFT
-          swift "$RUNNER_TEMP/verify-screenshots.swift" "$DEVICE_SLUG"
+          swift "$SCREENSHOT_SCRIPTS/verify-screenshots.swift" "$DEVICE_SLUG"
           expected=4
           if [[ "$DEVICE_SLUG" == iphone-duo ]]; then expected=8; fi
           test "$(find screenshots -type f -name '*.png' | wc -l | tr -d ' ')" -eq "$expected"
 
       - name: Upload diagnostics
         if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: ios-screenshot-diagnostics-${{ matrix.device.slug }}
           path: diagnostics/
@@ -662,7 +169,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Merge verified device artifacts
-        uses: actions/upload-artifact/merge@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: actions/upload-artifact/merge@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: ios-screenshots
           pattern: ios-screenshots-*
