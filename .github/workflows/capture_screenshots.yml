@@ -138,7 +138,7 @@ jobs:
           echo "Booting $DEVICE_NAME ($SIMULATOR_UDID)"
           xcrun simctl bootstatus "$SIMULATOR_UDID" -b | tee diagnostics/boot.log
 
-      - name: Capture portrait screenshots
+      - name: Capture initial screenshots
         timeout-minutes: 18
         run: |
           set -euo pipefail
@@ -177,49 +177,68 @@ jobs:
           }
 
           launch_app() {
-            retry_command 75 xcrun simctl ui "$SIMULATOR_UDID" appearance light
-            retry_command 90 xcrun simctl launch --terminate-running-process "$SIMULATOR_UDID" "$APP_BUNDLE_ID" -AppleLanguages '(ja)' -AppleLocale ja_JP
+            retry_command 75 xcrun simctl ui "$SIMULATOR_UDID" appearance light || return 1
+            retry_command 90 xcrun simctl launch --terminate-running-process "$SIMULATOR_UDID" "$APP_BUNDLE_ID" -AppleLanguages '(ja)' -AppleLocale ja_JP || return 1
             sleep 12
           }
 
           capture_pair() {
             local folder=$1 orientation=$2 display=$3
-            local appearance file
-            mkdir -p "screenshots/$orientation/$folder"
+            local appearance file temporary
+            mkdir -p "screenshots/$orientation/$folder" || return 1
             for appearance in light dark; do
               file="screenshots/$orientation/$folder/$orientation-$appearance.png"
               echo "Capturing $folder/$orientation-$appearance.png"
-              retry_command 75 xcrun simctl ui "$SIMULATOR_UDID" appearance "$appearance"
+              retry_command 75 xcrun simctl ui "$SIMULATOR_UDID" appearance "$appearance" || return 1
               sleep 4
-              # Do not enumerate displays before capturing: that diagnostic
-              # command stalled on a booted simulator. Only Duo needs a
-              # specific display; all other devices use the default display.
               if [[ "$display" == default ]]; then
-                retry_command 75 xcrun simctl io "$SIMULATOR_UDID" screenshot --type=png "$file"
+                retry_command 75 xcrun simctl io "$SIMULATOR_UDID" screenshot --type=png "$file" || return 1
               else
-                retry_command 75 xcrun simctl io "$SIMULATOR_UDID" screenshot --type=png --display="$display" "$file"
+                # Never publish a Duo screenshot with the wrong orientation
+                # or an inactive display, even if simctl returned success.
+                temporary="$RUNNER_TEMP/duo-$display-$orientation-$appearance.png"
+                rm -f "$temporary"
+                retry_command 75 xcrun simctl io "$SIMULATOR_UDID" screenshot --type=png --display="$display" "$temporary" || return 1
+                "$RUNNER_TEMP/check-duo-image" "$temporary" "$orientation" "$display" || return 1
+                mv -f "$temporary" "$file" || return 1
               fi
-              test -s "$file"
+              test -s "$file" || return 1
               echo "Saved $file"
             done
-          }
-
-          capture_orientation() {
-            local orientation=$1
-            if [[ "$DEVICE_SLUG" == iphone-duo ]]; then
-              retry_command 75 devicehubctl "$SIMULATOR_UDID" hinge 0 2
-              sleep 5
-              capture_pair "$DEVICE_SLUG/outer" "$orientation" 1
-              retry_command 75 devicehubctl "$SIMULATOR_UDID" hinge 180 2
-              sleep 5
-              capture_pair "$DEVICE_SLUG/inner" "$orientation" 3
-            else
-              capture_pair "$DEVICE_SLUG" "$orientation" default
-            fi
           }
           BASH
 
           source "$RUNNER_TEMP/capture-screenshots.sh"
+          if [[ "$DEVICE_SLUG" == iphone-duo ]]; then
+            cat > "$RUNNER_TEMP/check-duo-image.swift" <<'SWIFT'
+          import AppKit
+          import Foundation
+
+          let path = CommandLine.arguments[1]
+          let orientation = CommandLine.arguments[2]
+          let display = CommandLine.arguments[3]
+          guard let data = FileManager.default.contents(atPath: path),
+                let image = NSBitmapImageRep(data: data) else {
+              print("Unreadable screenshot: " + path)
+              exit(1)
+          }
+          let w = image.pixelsWide, h = image.pixelsHigh
+          let expected = display == "1" ? [1398, 2034] : [2007, 2853]
+          let correctSize = [w, h].sorted() == expected
+          let correctOrientation = orientation == "portrait" ? w < h : w > h
+          var maxBrightness: CGFloat = 0
+          for y in stride(from: 0, to: h, by: max(h / 32, 1)) {
+              for x in stride(from: 0, to: w, by: max(w / 32, 1)) {
+                  if let color = image.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) {
+                      maxBrightness = max(maxBrightness, max(color.redComponent, max(color.greenComponent, color.blueComponent)))
+                  }
+              }
+          }
+          print("Display \(display): \(w)x\(h), requested \(orientation), brightness \(maxBrightness)")
+          exit(correctSize && correctOrientation && maxBrightness > 0.08 ? 0 : 1)
+          SWIFT
+            swiftc "$RUNNER_TEMP/check-duo-image.swift" -o "$RUNNER_TEMP/check-duo-image"
+          fi
           run_bounded 45 xcrun simctl status_bar "$SIMULATOR_UDID" override --time '9:41' --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 100 || true
           retry_command 120 xcrun simctl install "$SIMULATOR_UDID" build/ios/iphonesimulator/Runner.app
           if [[ "$DEVICE_SLUG" == iphone-duo ]]; then
@@ -227,7 +246,19 @@ jobs:
             sleep 5
           fi
           launch_app
-          capture_orientation portrait
+          if [[ "$DEVICE_SLUG" == iphone-duo ]]; then
+            # A closed Duo naturally starts with a portrait cover display;
+            # unfolding it naturally gives a landscape inner display.
+            # Save these successful combinations now, and let XCTest retry
+            # any missing combinations later, rather than mislabeling them.
+            capture_pair "$DEVICE_SLUG/outer" portrait 1 || echo "Outer portrait deferred to rotation test"
+            if retry_command 75 devicehubctl "$SIMULATOR_UDID" hinge 180 2; then
+              sleep 5
+              capture_pair "$DEVICE_SLUG/inner" landscape 3 || echo "Inner landscape deferred to rotation test"
+            fi
+          else
+            capture_pair "$DEVICE_SLUG" portrait default
+          fi
 
       - name: Upload portrait screenshots
         if: always()
@@ -242,8 +273,8 @@ jobs:
 
       - name: Prepare headless orientation test
         run: |
-          # XCTest is needed only for the physical landscape rotation.
-          # App launch and screenshot capture are handled directly by simctl.
+          # Normal devices rotate once. Duo rotates on demand after each
+          # fold/unfold and app launch, which otherwise resets its orientation.
           mkdir -p ios/ScreenshotUITests
           cat > ios/ScreenshotUITests/ScreenshotUITests.swift <<'SWIFT'
           import Foundation
@@ -260,18 +291,49 @@ jobs:
                       appropriateFor: nil, create: true
                   ).appendingPathComponent("capture-control", isDirectory: true)
                   try FileManager.default.createDirectory(at: control, withIntermediateDirectories: true)
-                  XCUIDevice.shared.orientation = .landscapeLeft
-                  Thread.sleep(forTimeInterval: 5)
+                  let isDuo = "__DEVICE_SLUG__" == "iphone-duo"
+                  if !isDuo {
+                      XCUIDevice.shared.orientation = .landscapeLeft
+                      Thread.sleep(forTimeInterval: 5)
+                  }
                   try Data().write(to: control.appendingPathComponent("ready-landscape"), options: .atomic)
                   let ack = control.appendingPathComponent("ack-landscape")
-                  let deadline = Date().addingTimeInterval(600)
+                  let requestFile = control.appendingPathComponent("rotation-request")
+                  let responseFile = control.appendingPathComponent("rotation-response")
+                  let orientations: [String: UIDeviceOrientation] = [
+                      "portrait": .portrait,
+                      "landscapeLeft": .landscapeLeft,
+                      "landscapeRight": .landscapeRight,
+                      "portraitUpsideDown": .portraitUpsideDown
+                  ]
+                  var previousRequest = ""
+                  let deadline = Date().addingTimeInterval(isDuo ? 960 : 600)
                   while !FileManager.default.fileExists(atPath: ack.path), Date() < deadline {
-                      Thread.sleep(forTimeInterval: 0.5)
+                      if isDuo,
+                         let raw = try? String(contentsOf: requestFile, encoding: .utf8),
+                         raw != previousRequest {
+                          let parts = raw.split(separator: ":", maxSplits: 1)
+                          guard parts.count == 2, let orientation = orientations[String(parts[0])] else {
+                              XCTFail("Invalid rotation request: " + raw)
+                              return
+                          }
+                          print("Applying rotation request: " + raw)
+                          XCUIDevice.shared.orientation = orientation
+                          RunLoop.current.run(until: Date().addingTimeInterval(3))
+                          try Data(raw.utf8).write(to: responseFile, options: .atomic)
+                          previousRequest = raw
+                      }
+                      if isDuo {
+                          RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+                      } else {
+                          Thread.sleep(forTimeInterval: 0.5)
+                      }
                   }
-                  XCTAssertTrue(FileManager.default.fileExists(atPath: ack.path), "Landscape capture timed out")
+                  XCTAssertTrue(FileManager.default.fileExists(atPath: ack.path), "Screenshot capture timed out")
               }
           }
           SWIFT
+          sed -i '' "s/__DEVICE_SLUG__/$DEVICE_SLUG/g" ios/ScreenshotUITests/ScreenshotUITests.swift
 
           # Xcodeproj is normally preinstalled with CocoaPods on macOS runners.
           ruby -e 'require "xcodeproj"' || gem install xcodeproj --version 1.27.0 --no-document
@@ -341,7 +403,7 @@ jobs:
           runner_bundle=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$test_runner/Info.plist")
           echo "SCREENSHOT_RUNNER_BUNDLE=$runner_bundle" >> "$GITHUB_ENV"
 
-      - name: Capture landscape screenshots
+      - name: Capture remaining screenshots
         timeout-minutes: 30
         run: |
           set -euo pipefail
@@ -379,6 +441,70 @@ jobs:
             return 1
           }
 
+          request_rotation() {
+            local candidate=$1 label=$2
+            local request="$candidate:$label"
+            printf '%s' "$request" > "$control/rotation-request.tmp"
+            mv -f "$control/rotation-request.tmp" "$control/rotation-request"
+            local deadline=$((SECONDS + 75))
+            while (( SECONDS < deadline )); do
+              if [[ -f "$control/rotation-response" ]] && [[ "$(cat "$control/rotation-response")" == "$request" ]]; then
+                echo "Rotation applied: $request"
+                return 0
+              fi
+              if ! kill -0 "$test_pid" 2>/dev/null; then return 1; fi
+              sleep 1
+            done
+            echo "Timed out waiting for rotation: $request"
+            return 1
+          }
+
+          select_duo_orientation() {
+            local folder=$1 orientation=$2 display=$3
+            local candidate
+            local probe="$RUNNER_TEMP/duo-orientation-probe.png"
+            local candidates
+            if [[ "$orientation" == portrait ]]; then
+              candidates=(portrait landscapeLeft landscapeRight portraitUpsideDown)
+            else
+              candidates=(landscapeLeft landscapeRight portrait portraitUpsideDown)
+            fi
+            for candidate in "${candidates[@]}"; do
+              request_rotation "$candidate" "${folder##*/}-$orientation-$candidate" || return 1
+              sleep 3
+              rm -f "$probe"
+              if run_bounded 45 xcrun simctl io "$udid" screenshot --type=png --display="$display" "$probe" &&
+                 "$RUNNER_TEMP/check-duo-image" "$probe" "$orientation" "$display"; then
+                return 0
+              fi
+            done
+            echo "::error::Could not obtain a live $orientation screenshot on $folder"
+            run_bounded 30 xcrun simctl spawn "$udid" log show --last 10m --style compact --predicate 'process == "SpringBoard" AND eventMessage CONTAINS "currentPose:"' > "diagnostics/duo-${folder##*/}-$orientation-poses.log" 2>&1 || true
+            return 1
+          }
+
+          capture_duo_display() {
+            local folder=$1 display=$2 angle=$3
+            local orientation failed=0
+            retry_command 75 devicehubctl "$udid" hinge "$angle" 2 || return 1
+            sleep 5
+            launch_app || return 1
+            for orientation in portrait landscape; do
+              local dir="screenshots/$orientation/$folder"
+              if [[ -s "$dir/$orientation-light.png" && -s "$dir/$orientation-dark.png" ]]; then
+                echo "Already captured $folder $orientation"
+                continue
+              fi
+              if select_duo_orientation "$folder" "$orientation" "$display" &&
+                 capture_pair "$folder" "$orientation" "$display"; then
+                echo "Verified capture: $folder $orientation"
+              else
+                failed=1
+              fi
+            done
+            return "$failed"
+          }
+
           echo "Starting XCTest on $DEVICE_NAME"
           log="diagnostics/$slug-xctest.log"
           : > "$log"
@@ -393,15 +519,29 @@ jobs:
           test_pid=$!
 
           wait_for_ready
+          failed=0
           if [[ "$slug" == iphone-duo ]]; then
-            retry_command 75 devicehubctl "$udid" hinge 0 2
-            sleep 5
+            capture_duo_display "$slug/outer" 1 0 || failed=1
+            capture_duo_display "$slug/inner" 3 180 || failed=1
+          else
+            launch_app
+            capture_pair "$slug" landscape default
           fi
-          launch_app
-          capture_orientation landscape
           touch "$control/ack-landscape"
           wait "$test_pid" || { tail -n 100 "$log"; exit 1; }
           test_pid=
+          exit "$failed"
+
+      - name: Update Duo portrait screenshots
+        if: always() && matrix.device.slug == 'iphone-duo'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ios-screenshots-${{ matrix.device.slug }}-portrait
+          path: screenshots/portrait/
+          overwrite: true
+          compression-level: 0
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Upload landscape screenshots
         if: always()
