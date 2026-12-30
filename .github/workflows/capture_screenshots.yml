@@ -26,18 +26,18 @@ jobs:
           - name: iPhone 18 Pro
             slug: iphone-18-pro
             type: com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro
-            runtime: com.apple.CoreSimulator.SimRuntime.iOS-27-0
-            os: '27.0'
+            runtime: com.apple.CoreSimulator.SimRuntime.iOS-27-2
+            os: '27.2'
           - name: iPhone 18 Pro Max
             slug: iphone-18-pro-max
             type: com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro-Max
-            runtime: com.apple.CoreSimulator.SimRuntime.iOS-27-0
-            os: '27.0'
+            runtime: com.apple.CoreSimulator.SimRuntime.iOS-27-2
+            os: '27.2'
           - name: iPad Pro 13-inch (M5)
             slug: ipad-pro-13-inch-m5
             type: com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M5-12GB
-            runtime: com.apple.CoreSimulator.SimRuntime.iOS-27-0
-            os: '27.0'
+            runtime: com.apple.CoreSimulator.SimRuntime.iOS-27-2
+            os: '27.2'
           - name: iPhone Duo
             slug: iphone-duo
             type: com.apple.CoreSimulator.SimDeviceType.iPhone-Duo
@@ -58,10 +58,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set up Xcode 27.1
+      - name: Set up Xcode ${{ matrix.device.os }}
         uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
         with:
-          xcode-version: '27.1'
+          xcode-version: ${{ matrix.device.os }}
 
       - name: Inspect simulator environment
         run: |
@@ -137,53 +137,93 @@ jobs:
         run: |
           echo "Booting $DEVICE_NAME ($SIMULATOR_UDID)"
           xcrun simctl bootstatus "$SIMULATOR_UDID" -b | tee diagnostics/boot.log
-          xcrun simctl status_bar "$SIMULATOR_UDID" override --time '9:41' --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 100 || true
-          xcrun simctl ui "$SIMULATOR_UDID" appearance light
 
       - name: Capture portrait screenshots
-        timeout-minutes: 8
+        timeout-minutes: 18
         run: |
           set -euo pipefail
           # Shared runner-only helpers; preserve the same folder structure
           # in both orientation artifacts.
           cat > "$RUNNER_TEMP/capture-screenshots.sh" <<'BASH'
+          # Bound each simulator operation independently: a stalled display
+          # query or screenshot must not consume the entire job timeout.
+          run_bounded() {
+            python3 - "$@" <<'PYTHON'
+          import shlex
+          import subprocess
+          import sys
+
+          timeout = int(sys.argv[1])
+          command = sys.argv[2:]
+          print(f"Running (timeout {timeout}s): {shlex.join(command)}", file=sys.stderr, flush=True)
+          try:
+              raise SystemExit(subprocess.run(command, timeout=timeout).returncode)
+          except subprocess.TimeoutExpired:
+              print(f"Command timed out after {timeout}s: {shlex.join(command)}", file=sys.stderr, flush=True)
+              raise SystemExit(124)
+          PYTHON
+          }
+
+          retry_command() {
+            local timeout=$1
+            shift
+            local attempt
+            for attempt in 1 2; do
+              if run_bounded "$timeout" "$@"; then return 0; fi
+              echo "Command failed (attempt $attempt/2): $*" >&2
+              if [[ "$attempt" == 1 ]]; then sleep 5; fi
+            done
+            return 1
+          }
+
           launch_app() {
-            xcrun simctl launch --terminate-running-process "$SIMULATOR_UDID" "$APP_BUNDLE_ID" -AppleLanguages '(ja)' -AppleLocale ja_JP
+            retry_command 75 xcrun simctl ui "$SIMULATOR_UDID" appearance light
+            retry_command 90 xcrun simctl launch --terminate-running-process "$SIMULATOR_UDID" "$APP_BUNDLE_ID" -AppleLanguages '(ja)' -AppleLocale ja_JP
             sleep 12
           }
 
           capture_pair() {
             local folder=$1 orientation=$2 display=$3
-            local appearance
+            local appearance file
             mkdir -p "screenshots/$orientation/$folder"
             for appearance in light dark; do
+              file="screenshots/$orientation/$folder/$orientation-$appearance.png"
               echo "Capturing $folder/$orientation-$appearance.png"
-              xcrun simctl ui "$SIMULATOR_UDID" appearance "$appearance"
+              retry_command 75 xcrun simctl ui "$SIMULATOR_UDID" appearance "$appearance"
               sleep 4
-              xcrun simctl io "$SIMULATOR_UDID" enumerate >> "diagnostics/$DEVICE_SLUG-displays.txt"
-              xcrun simctl io "$SIMULATOR_UDID" screenshot --type=png --display="$display" "screenshots/$orientation/$folder/$orientation-$appearance.png"
+              # Do not enumerate displays before capturing: that diagnostic
+              # command stalled on a booted simulator. Only Duo needs a
+              # specific display; all other devices use the default display.
+              if [[ "$display" == default ]]; then
+                retry_command 75 xcrun simctl io "$SIMULATOR_UDID" screenshot --type=png "$file"
+              else
+                retry_command 75 xcrun simctl io "$SIMULATOR_UDID" screenshot --type=png --display="$display" "$file"
+              fi
+              test -s "$file"
+              echo "Saved $file"
             done
           }
 
           capture_orientation() {
             local orientation=$1
             if [[ "$DEVICE_SLUG" == iphone-duo ]]; then
-              devicehubctl "$SIMULATOR_UDID" hinge 0 2
+              retry_command 75 devicehubctl "$SIMULATOR_UDID" hinge 0 2
               sleep 5
               capture_pair "$DEVICE_SLUG/outer" "$orientation" 1
-              devicehubctl "$SIMULATOR_UDID" hinge 180 2
+              retry_command 75 devicehubctl "$SIMULATOR_UDID" hinge 180 2
               sleep 5
               capture_pair "$DEVICE_SLUG/inner" "$orientation" 3
             else
-              capture_pair "$DEVICE_SLUG" "$orientation" 1
+              capture_pair "$DEVICE_SLUG" "$orientation" default
             fi
           }
           BASH
 
           source "$RUNNER_TEMP/capture-screenshots.sh"
-          xcrun simctl install "$SIMULATOR_UDID" build/ios/iphonesimulator/Runner.app
+          run_bounded 45 xcrun simctl status_bar "$SIMULATOR_UDID" override --time '9:41' --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 100 || true
+          retry_command 120 xcrun simctl install "$SIMULATOR_UDID" build/ios/iphonesimulator/Runner.app
           if [[ "$DEVICE_SLUG" == iphone-duo ]]; then
-            devicehubctl "$SIMULATOR_UDID" hinge 0 2
+            retry_command 75 devicehubctl "$SIMULATOR_UDID" hinge 0 2
             sleep 5
           fi
           launch_app
@@ -214,7 +254,7 @@ jobs:
               @MainActor
               func testCapture() throws {
                   continueAfterFailure = false
-                  executionTimeAllowance = 900
+                  executionTimeAllowance = 1200
                   let control = try FileManager.default.url(
                       for: .documentDirectory, in: .userDomainMask,
                       appropriateFor: nil, create: true
@@ -224,7 +264,7 @@ jobs:
                   Thread.sleep(forTimeInterval: 5)
                   try Data().write(to: control.appendingPathComponent("ready-landscape"), options: .atomic)
                   let ack = control.appendingPathComponent("ack-landscape")
-                  let deadline = Date().addingTimeInterval(300)
+                  let deadline = Date().addingTimeInterval(600)
                   while !FileManager.default.fileExists(atPath: ack.path), Date() < deadline {
                       Thread.sleep(forTimeInterval: 0.5)
                   }
@@ -302,7 +342,7 @@ jobs:
           echo "SCREENSHOT_RUNNER_BUNDLE=$runner_bundle" >> "$GITHUB_ENV"
 
       - name: Capture landscape screenshots
-        timeout-minutes: 23
+        timeout-minutes: 30
         run: |
           set -euo pipefail
           source "$RUNNER_TEMP/capture-screenshots.sh"
@@ -321,7 +361,7 @@ jobs:
             local deadline=$((SECONDS + 720))
             local container
             while (( SECONDS < deadline )); do
-              container=$(xcrun simctl get_app_container "$udid" "$SCREENSHOT_RUNNER_BUNDLE" data 2>/dev/null || true)
+              container=$(run_bounded 30 xcrun simctl get_app_container "$udid" "$SCREENSHOT_RUNNER_BUNDLE" data 2>/dev/null || true)
               if [[ -n "$container" && -f "$container/Documents/capture-control/ready-landscape" ]]; then
                 control="$container/Documents/capture-control"
                 echo "XCTest ready: landscape"
@@ -353,9 +393,8 @@ jobs:
           test_pid=$!
 
           wait_for_ready
-          xcrun simctl ui "$udid" appearance light
           if [[ "$slug" == iphone-duo ]]; then
-            devicehubctl "$udid" hinge 0 2
+            retry_command 75 devicehubctl "$udid" hinge 0 2
             sleep 5
           fi
           launch_app
