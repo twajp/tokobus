@@ -19,7 +19,8 @@ jobs:
     timeout-minutes: 90
 
     env:
-      IOS_RUNTIME: com.apple.CoreSimulator.SimRuntime.iOS-27-1
+      IOS_STANDARD_RUNTIME: com.apple.CoreSimulator.SimRuntime.iOS-27-0
+      IOS_DUO_RUNTIME: com.apple.CoreSimulator.SimRuntime.iOS-27-1
       SCREENSHOT_TEST_BUNDLE: jp.twa.tokobus.screenshot-tests
 
     steps:
@@ -39,9 +40,34 @@ jobs:
           xcodebuild -version
           xcrun simctl list runtimes
           xcrun simctl list devicetypes
-          if ! xcrun simctl list runtimes -j | jq -e --arg runtime "$IOS_RUNTIME" '.runtimes[] | select(.identifier == $runtime and .isAvailable)' > /dev/null; then
-            xcodebuild -downloadPlatform iOS -buildVersion 27.1
-          fi
+          # iOS 27.1 on this runner is a Duo-specific runtime. Ordinary
+          # devices use the iOS 27.0 runtime; pin both for reproducibility.
+          ensure_runtime() {
+            local runtime=$1 version=$2
+            if ! xcrun simctl list runtimes -j | jq -e --arg runtime "$runtime" '.runtimes[] | select(.identifier == $runtime and .isAvailable)' > /dev/null; then
+              xcodebuild -downloadPlatform iOS -buildVersion "$version"
+            fi
+            xcrun simctl list runtimes -j | jq -e --arg runtime "$runtime" '.runtimes[] | select(.identifier == $runtime and .isAvailable)' > /dev/null
+          }
+          ensure_runtime "$IOS_STANDARD_RUNTIME" 27.0
+          ensure_runtime "$IOS_DUO_RUNTIME" 27.1
+
+          # Select the matching preinstalled device within its specific
+          # runtime; create a compatible one only if it is missing.
+          resolve_device() {
+            local key=$1 name=$2 type=$3 runtime=$4 udid
+            udid=$(xcrun simctl list devices available -j | jq -r --arg runtime "$runtime" --arg name "$name" --arg type "$type" 'first(.devices[$runtime][]? | select(.name == $name or .deviceTypeIdentifier == $type) | .udid) // empty')
+            if [[ -z "$udid" ]]; then
+              udid=$(xcrun simctl create "$name" "$type" "$runtime")
+            fi
+            test -n "$udid"
+            echo "$key=$udid" >> "$GITHUB_ENV"
+            printf '%s: %s (%s)\n' "$name" "$udid" "$runtime" | tee -a diagnostics/selected-devices.txt
+          }
+          resolve_device IPHONE_18_PRO_UDID 'iPhone 18 Pro' 'com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro' "$IOS_STANDARD_RUNTIME"
+          resolve_device IPHONE_18_PRO_MAX_UDID 'iPhone 18 Pro Max' 'com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro-Max' "$IOS_STANDARD_RUNTIME"
+          resolve_device IPAD_PRO_UDID 'iPad Pro 13-inch (M5)' 'com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M5-12GB' "$IOS_STANDARD_RUNTIME"
+          resolve_device IPHONE_DUO_UDID 'iPhone Duo' 'com.apple.CoreSimulator.SimDeviceType.iPhone-Duo' "$IOS_DUO_RUNTIME"
           xcrun simctl list devices available | tee diagnostics/devices.txt
 
       - name: Set up Flutter
@@ -206,14 +232,10 @@ jobs:
       - name: Capture all device, orientation and appearance combinations
         run: |
           set -euo pipefail
-          udid=
-          test_pid=
           cleanup() {
             if [[ -n "$test_pid" ]]; then kill "$test_pid" 2>/dev/null || true; fi
             if [[ -n "$udid" ]]; then xcrun simctl shutdown "$udid" || true; fi
           }
-          trap cleanup EXIT
-
           wait_for_ready() {
             local orientation=$1
             local deadline=$((SECONDS + 420))
@@ -249,14 +271,11 @@ jobs:
           }
 
           capture_device() {
-            local device_name=$1 device_type=$2
+            local device_name=$1
+            udid=$2
             slug=$3
             local orientation
             echo "::group::$device_name"
-            udid=$(xcrun simctl list devices available -j | jq -r --arg runtime "$IOS_RUNTIME" --arg type "$device_type" 'first(.devices[$runtime][]? | select(.deviceTypeIdentifier == $type) | .udid) // empty')
-            if [[ -z "$udid" ]]; then
-              udid=$(xcrun simctl create "$device_name" "$device_type" "$IOS_RUNTIME")
-            fi
             xcrun simctl bootstatus "$udid" -b
             xcrun simctl status_bar "$udid" override --time '9:41' --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 100 || true
             xcrun simctl ui "$udid" appearance light
@@ -290,10 +309,24 @@ jobs:
             echo "::endgroup::"
           }
 
-          capture_device 'iPhone 18 Pro' 'com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro' iphone-18-pro
-          capture_device 'iPhone 18 Pro Max' 'com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro-Max' iphone-18-pro-max
-          capture_device 'iPad Pro 13-inch (M5)' 'com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M5-12GB' ipad-pro-13-inch-m5
-          capture_device 'iPhone Duo' 'com.apple.CoreSimulator.SimDeviceType.iPhone-Duo' iphone-duo
+          # Isolate each device in a fresh Bash process so a failed capture
+          # does not prevent the remaining devices from being tested.
+          export -f cleanup wait_for_ready capture_pair capture_device
+          failed=0
+          run_device() {
+            if bash -euo pipefail -c 'udid=; test_pid=; trap cleanup EXIT; capture_device "$@"' _ "$@"; then
+              echo "Captured $1"
+            else
+              echo "::endgroup::"
+              echo "::error::Capture failed for $1; see its diagnostic log"
+              failed=1
+            fi
+          }
+          run_device 'iPhone 18 Pro' "$IPHONE_18_PRO_UDID" iphone-18-pro
+          run_device 'iPhone 18 Pro Max' "$IPHONE_18_PRO_MAX_UDID" iphone-18-pro-max
+          run_device 'iPad Pro 13-inch (M5)' "$IPAD_PRO_UDID" ipad-pro-13-inch-m5
+          run_device 'iPhone Duo' "$IPHONE_DUO_UDID" iphone-duo
+          exit "$failed"
 
       - name: Verify all 20 screenshots
         run: |
