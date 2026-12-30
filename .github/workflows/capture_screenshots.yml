@@ -59,7 +59,29 @@ jobs:
         run: flutter pub get --enforce-lockfile
 
       - name: Build simulator app
-        run: flutter build ios --simulator --debug --no-pub
+        run: |
+          # Initialize the actual app's preferences from inside the sandbox.
+          # This entrypoint exists only in this CI job.
+          cat > lib/screenshot_main.dart <<'DART'
+          import 'package:flutter/widgets.dart';
+          import 'package:package_info_plus/package_info_plus.dart';
+          import 'package:shared_preferences/shared_preferences.dart';
+          import 'package:tokobus/main.dart' as app;
+          import 'package:tokobus/services/theme_provider.dart';
+
+          Future<void> main() async {
+            WidgetsFlutterBinding.ensureInitialized();
+            final prefs = await SharedPreferences.getInstance();
+            final info = await PackageInfo.fromPlatform();
+            final introSaved = await prefs.setInt('lastShownBuild', int.parse(info.buildNumber));
+            final themeSaved = await prefs.setInt('themeMode', ThemeModeOption.system.index);
+            if (!introSaved || !themeSaved) {
+              throw StateError('Could not initialize screenshot preferences');
+            }
+            app.main();
+          }
+          DART
+          flutter build ios --simulator --debug --no-pub --target=lib/screenshot_main.dart
 
       - name: Boot simulator and install app
         run: |
@@ -69,12 +91,7 @@ jobs:
           xcrun simctl install "$SIMULATOR_UDID" "$app"
           echo "APP_BUNDLE_ID=$bundle" >> "$GITHUB_ENV"
 
-          # Skip onboarding and use system appearance on this temporary simulator.
-          data=$(xcrun simctl get_app_container "$SIMULATOR_UDID" "$bundle" data)
-          mkdir -p "$data/Library/Preferences"
-          defaults write "$data/Library/Preferences/$bundle" flutter.lastShownBuild -int 999999
-          defaults write "$data/Library/Preferences/$bundle" flutter.themeMode -int 2
-          xcrun simctl status_bar "$SIMULATOR_UDID" override --time '9:41' --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState unplugged --batteryLevel 100 || true
+          xcrun simctl status_bar "$SIMULATOR_UDID" override --time '9:41' --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 100 || true
           xcrun simctl ui "$SIMULATOR_UDID" appearance light
           xcrun simctl launch "$SIMULATOR_UDID" "$bundle" -AppleLanguages '(ja)' -AppleLocale ja_JP
           sleep 15
@@ -120,31 +137,48 @@ jobs:
           import AppKit
           import Foundation
 
+          var averages: [String: CGFloat] = [:]
+
           for path in CommandLine.arguments.dropFirst() {
-              guard let image = NSBitmapImageRep(contentsOfFile: path) else {
+              guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+                    let image = NSBitmapImageRep(data: data) else {
                   fatalError("Cannot read " + path)
               }
               let w = image.pixelsWide
               let h = image.pixelsHigh
-              let expected = path.contains("/outer-") ? [1398, 2034] : [2007, 2853]
+              let name = URL(fileURLWithPath: path).lastPathComponent
+              let expected = name.hasPrefix("outer-") ? [1398, 2034] : [2007, 2853]
               guard [w, h].sorted() == expected else {
                   fatalError("Unexpected dimensions for " + path + ": " + String(w) + "x" + String(h))
               }
               var maxBrightness: CGFloat = 0
+              var sum: CGFloat = 0
+              var samples = 0
               for y in stride(from: 0, to: h, by: max(h / 80, 1)) {
                   for x in stride(from: 0, to: w, by: max(w / 80, 1)) {
                       if let c = image.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) {
                           maxBrightness = max(maxBrightness, max(c.redComponent, max(c.greenComponent, c.blueComponent)))
+                          sum += (c.redComponent + c.greenComponent + c.blueComponent) / 3
+                          samples += 1
                       }
                   }
               }
-              guard maxBrightness > 0.08 else {
+              guard samples > 0, maxBrightness > 0.08 else {
                   fatalError("Display appears inactive (black): " + path)
               }
-              print(path + ": " + String(w) + "x" + String(h) + ", non-black")
+              let average = sum / CGFloat(samples)
+              averages[name] = average
+              print(path + ": " + String(w) + "x" + String(h) + ", non-black, mean brightness " + String(describing: average))
+          }
+          for display in ["outer", "inner"] {
+              guard let light = averages[display + "-light.jpg"],
+                    let dark = averages[display + "-dark.jpg"],
+                    light > dark + 0.1 else {
+                  fatalError("Light and dark captures do not have the expected brightness difference: " + display)
+              }
           }
           SWIFT
-          swift "$RUNNER_TEMP/verify-screenshots.swift" screenshots/outer-*.jpg screenshots/inner-*.jpg
+          swift "$RUNNER_TEMP/verify-screenshots.swift" screenshots/outer-light.jpg screenshots/outer-dark.jpg screenshots/inner-light.jpg screenshots/inner-dark.jpg
 
       - name: Upload screenshots and diagnostics
         if: always()
