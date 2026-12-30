@@ -15,12 +15,41 @@ defaults:
 
 jobs:
   capture_ios:
+    name: Capture ${{ matrix.device.name }}
     runs-on: xcode-27
-    timeout-minutes: 90
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        device:
+          - name: iPhone 18 Pro
+            slug: iphone-18-pro
+            type: com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro
+            runtime: com.apple.CoreSimulator.SimRuntime.iOS-27-0
+            os: '27.0'
+          - name: iPhone 18 Pro Max
+            slug: iphone-18-pro-max
+            type: com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro-Max
+            runtime: com.apple.CoreSimulator.SimRuntime.iOS-27-0
+            os: '27.0'
+          - name: iPad Pro 13-inch (M5)
+            slug: ipad-pro-13-inch-m5
+            type: com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M5-12GB
+            runtime: com.apple.CoreSimulator.SimRuntime.iOS-27-0
+            os: '27.0'
+          - name: iPhone Duo
+            slug: iphone-duo
+            type: com.apple.CoreSimulator.SimDeviceType.iPhone-Duo
+            runtime: com.apple.CoreSimulator.SimRuntime.iOS-27-1
+            os: '27.1'
 
     env:
-      IOS_STANDARD_RUNTIME: com.apple.CoreSimulator.SimRuntime.iOS-27-0
-      IOS_DUO_RUNTIME: com.apple.CoreSimulator.SimRuntime.iOS-27-1
+      DEVICE_NAME: ${{ matrix.device.name }}
+      DEVICE_SLUG: ${{ matrix.device.slug }}
+      DEVICE_TYPE: ${{ matrix.device.type }}
+      IOS_RUNTIME: ${{ matrix.device.runtime }}
+      IOS_VERSION: ${{ matrix.device.os }}
       SCREENSHOT_TEST_BUNDLE: jp.twa.tokobus.screenshot-tests
 
     steps:
@@ -40,34 +69,17 @@ jobs:
           xcodebuild -version
           xcrun simctl list runtimes
           xcrun simctl list devicetypes
-          # iOS 27.1 on this runner is a Duo-specific runtime. Ordinary
-          # devices use the iOS 27.0 runtime; pin both for reproducibility.
-          ensure_runtime() {
-            local runtime=$1 version=$2
-            if ! xcrun simctl list runtimes -j | jq -e --arg runtime "$runtime" '.runtimes[] | select(.identifier == $runtime and .isAvailable)' > /dev/null; then
-              xcodebuild -downloadPlatform iOS -buildVersion "$version"
-            fi
-            xcrun simctl list runtimes -j | jq -e --arg runtime "$runtime" '.runtimes[] | select(.identifier == $runtime and .isAvailable)' > /dev/null
-          }
-          ensure_runtime "$IOS_STANDARD_RUNTIME" 27.0
-          ensure_runtime "$IOS_DUO_RUNTIME" 27.1
-
-          # Select the matching preinstalled device within its specific
-          # runtime; create a compatible one only if it is missing.
-          resolve_device() {
-            local key=$1 name=$2 type=$3 runtime=$4 udid
-            udid=$(xcrun simctl list devices available -j | jq -r --arg runtime "$runtime" --arg name "$name" --arg type "$type" 'first(.devices[$runtime][]? | select(.name == $name or .deviceTypeIdentifier == $type) | .udid) // empty')
-            if [[ -z "$udid" ]]; then
-              udid=$(xcrun simctl create "$name" "$type" "$runtime")
-            fi
-            test -n "$udid"
-            echo "$key=$udid" >> "$GITHUB_ENV"
-            printf '%s: %s (%s)\n' "$name" "$udid" "$runtime" | tee -a diagnostics/selected-devices.txt
-          }
-          resolve_device IPHONE_18_PRO_UDID 'iPhone 18 Pro' 'com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro' "$IOS_STANDARD_RUNTIME"
-          resolve_device IPHONE_18_PRO_MAX_UDID 'iPhone 18 Pro Max' 'com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro-Max' "$IOS_STANDARD_RUNTIME"
-          resolve_device IPAD_PRO_UDID 'iPad Pro 13-inch (M5)' 'com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M5-12GB' "$IOS_STANDARD_RUNTIME"
-          resolve_device IPHONE_DUO_UDID 'iPhone Duo' 'com.apple.CoreSimulator.SimDeviceType.iPhone-Duo' "$IOS_DUO_RUNTIME"
+          if ! xcrun simctl list runtimes -j | jq -e --arg runtime "$IOS_RUNTIME" '.runtimes[] | select(.identifier == $runtime and .isAvailable)' > /dev/null; then
+            xcodebuild -downloadPlatform iOS -buildVersion "$IOS_VERSION"
+          fi
+          xcrun simctl list runtimes -j | jq -e --arg runtime "$IOS_RUNTIME" '.runtimes[] | select(.identifier == $runtime and .isAvailable)' > /dev/null
+          udid=$(xcrun simctl list devices available -j | jq -r --arg runtime "$IOS_RUNTIME" --arg name "$DEVICE_NAME" --arg type "$DEVICE_TYPE" 'first(.devices[$runtime][]? | select(.name == $name or .deviceTypeIdentifier == $type) | .udid) // empty')
+          if [[ -z "$udid" ]]; then
+            udid=$(xcrun simctl create "$DEVICE_NAME" "$DEVICE_TYPE" "$IOS_RUNTIME")
+          fi
+          test -n "$udid"
+          echo "SIMULATOR_UDID=$udid" >> "$GITHUB_ENV"
+          printf '%s: %s (%s)\n' "$DEVICE_NAME" "$udid" "$IOS_RUNTIME" | tee diagnostics/selected-device.txt
           xcrun simctl list devices available | tee diagnostics/devices.txt
 
       - name: Set up Flutter
@@ -207,6 +219,7 @@ jobs:
             -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath "$RUNNER_TEMP/screenshot-build" \
             -parallel-testing-enabled NO \
+            -jobs 2 \
             FLUTTER_TARGET=lib/screenshot_main.dart ARCHS=arm64 \
             > diagnostics/build-for-testing.log 2>&1 || { tail -n 120 diagnostics/build-for-testing.log; exit 1; }
 
@@ -219,31 +232,49 @@ jobs:
           echo "SCREENSHOT_RUNNER_BUNDLE=$runner_bundle" >> "$GITHUB_ENV"
 
       - name: Build experimental hinge utility
+        if: matrix.device.slug == 'iphone-duo'
         run: |
           # Pinned revision; hinge works without DeviceHub or its GUI.
           git init "$RUNNER_TEMP/devicehubctl"
           git -C "$RUNNER_TEMP/devicehubctl" remote add origin https://github.com/ChrisThoma/devicehubctl.git
           git -C "$RUNNER_TEMP/devicehubctl" fetch --depth 1 origin 1d7fafd80034886760a6c32b90b7f33477c574b5
           git -C "$RUNNER_TEMP/devicehubctl" checkout --detach FETCH_HEAD
-          swift build --package-path "$RUNNER_TEMP/devicehubctl" -c release
+          swift build --package-path "$RUNNER_TEMP/devicehubctl" -c release -j 2
           bin=$(swift build --package-path "$RUNNER_TEMP/devicehubctl" -c release --show-bin-path)
           echo "$bin" >> "$GITHUB_PATH"
 
-      - name: Capture all device, orientation and appearance combinations
+      - name: Boot selected simulator
+        timeout-minutes: 12
+        run: |
+          echo "Booting $DEVICE_NAME ($SIMULATOR_UDID)"
+          xcrun simctl bootstatus "$SIMULATOR_UDID" -b | tee diagnostics/boot.log
+          xcrun simctl status_bar "$SIMULATOR_UDID" override --time '9:41' --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 100 || true
+          xcrun simctl ui "$SIMULATOR_UDID" appearance light
+
+      - name: Capture orientation and appearance combinations
+        timeout-minutes: 18
         run: |
           set -euo pipefail
+          udid=$SIMULATOR_UDID
+          slug=$DEVICE_SLUG
+          test_pid=
+          tail_pid=
           cleanup() {
             if [[ -n "$test_pid" ]]; then kill "$test_pid" 2>/dev/null || true; fi
-            if [[ -n "$udid" ]]; then xcrun simctl shutdown "$udid" || true; fi
+            if [[ -n "$tail_pid" ]]; then kill "$tail_pid" 2>/dev/null || true; fi
           }
+          trap cleanup EXIT
+
           wait_for_ready() {
             local orientation=$1
+            echo "Waiting for XCTest: $orientation"
             local deadline=$((SECONDS + 420))
             local container
             while (( SECONDS < deadline )); do
               container=$(xcrun simctl get_app_container "$udid" "$SCREENSHOT_RUNNER_BUNDLE" data 2>/dev/null || true)
               if [[ -n "$container" && -f "$container/Documents/capture-control/ready-$orientation" ]]; then
                 control="$container/Documents/capture-control"
+                echo "XCTest ready: $orientation"
                 return 0
               fi
               if ! kill -0 "$test_pid" 2>/dev/null; then
@@ -263,6 +294,7 @@ jobs:
             local appearance
             mkdir -p "screenshots/$folder"
             for appearance in light dark; do
+              echo "Capturing $folder/$orientation-$appearance.png"
               xcrun simctl ui "$udid" appearance "$appearance"
               sleep 4
               xcrun simctl io "$udid" enumerate >> "diagnostics/$slug-displays.txt"
@@ -270,71 +302,44 @@ jobs:
             done
           }
 
-          capture_device() {
-            local device_name=$1
-            udid=$2
-            slug=$3
-            local orientation
-            echo "::group::$device_name"
-            xcrun simctl bootstatus "$udid" -b
-            xcrun simctl status_bar "$udid" override --time '9:41' --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 100 || true
-            xcrun simctl ui "$udid" appearance light
+          echo "Starting XCTest on $DEVICE_NAME"
+          log="diagnostics/$slug-xctest.log"
+          : > "$log"
+          tail -n +1 -F "$log" &
+          tail_pid=$!
+          xcodebuild test-without-building \
+            -xctestrun "$SCREENSHOT_XCTESTRUN" \
+            -destination "platform=iOS Simulator,id=$udid" \
+            -parallel-testing-enabled NO \
+            -resultBundlePath "$RUNNER_TEMP/$slug.xcresult" \
+            > "$log" 2>&1 &
+          test_pid=$!
 
-            xcodebuild test-without-building \
-              -xctestrun "$SCREENSHOT_XCTESTRUN" \
-              -destination "platform=iOS Simulator,id=$udid" \
-              -parallel-testing-enabled NO \
-              -resultBundlePath "$RUNNER_TEMP/$slug.xcresult" \
-              > "diagnostics/$slug-xctest.log" 2>&1 &
-            test_pid=$!
-
-            for orientation in portrait landscape; do
-              wait_for_ready "$orientation"
-              if [[ "$slug" == iphone-duo ]]; then
-                devicehubctl "$udid" hinge 0 2
-                sleep 5
-                capture_pair "$slug/outer" "$orientation" 1
-                devicehubctl "$udid" hinge 180 2
-                sleep 5
-                capture_pair "$slug/inner" "$orientation" 3
-              else
-                capture_pair "$slug" "$orientation" 1
-              fi
-              touch "$control/ack-$orientation"
-            done
-            wait "$test_pid" || { tail -n 100 "diagnostics/$slug-xctest.log"; return 1; }
-            test_pid=
-            xcrun simctl shutdown "$udid"
-            udid=
-            echo "::endgroup::"
-          }
-
-          # Isolate each device in a fresh Bash process so a failed capture
-          # does not prevent the remaining devices from being tested.
-          export -f cleanup wait_for_ready capture_pair capture_device
-          failed=0
-          run_device() {
-            if bash -euo pipefail -c 'udid=; test_pid=; trap cleanup EXIT; capture_device "$@"' _ "$@"; then
-              echo "Captured $1"
+          for orientation in portrait landscape; do
+            wait_for_ready "$orientation"
+            if [[ "$slug" == iphone-duo ]]; then
+              devicehubctl "$udid" hinge 0 2
+              sleep 5
+              capture_pair "$slug/outer" "$orientation" 1
+              devicehubctl "$udid" hinge 180 2
+              sleep 5
+              capture_pair "$slug/inner" "$orientation" 3
             else
-              echo "::endgroup::"
-              echo "::error::Capture failed for $1; see its diagnostic log"
-              failed=1
+              capture_pair "$slug" "$orientation" 1
             fi
-          }
-          run_device 'iPhone 18 Pro' "$IPHONE_18_PRO_UDID" iphone-18-pro
-          run_device 'iPhone 18 Pro Max' "$IPHONE_18_PRO_MAX_UDID" iphone-18-pro-max
-          run_device 'iPad Pro 13-inch (M5)' "$IPAD_PRO_UDID" ipad-pro-13-inch-m5
-          run_device 'iPhone Duo' "$IPHONE_DUO_UDID" iphone-duo
-          exit "$failed"
+            touch "$control/ack-$orientation"
+          done
+          wait "$test_pid" || { tail -n 100 "$log"; exit 1; }
+          test_pid=
 
-      - name: Verify all 20 screenshots
+      - name: Verify device screenshots
         run: |
           cat > "$RUNNER_TEMP/verify-screenshots.swift" <<'SWIFT'
           import AppKit
           import Foundation
 
-          let folders = ["iphone-18-pro", "iphone-18-pro-max", "ipad-pro-13-inch-m5", "iphone-duo/outer", "iphone-duo/inner"]
+          let slug = CommandLine.arguments[1]
+          let folders = slug == "iphone-duo" ? ["iphone-duo/outer", "iphone-duo/inner"] : [slug]
           var count = 0
           for folder in folders {
               var portraitSize: [Int]?
@@ -381,17 +386,21 @@ jobs:
                   }
               }
           }
-          guard count == 20 else { fatalError("Expected 20 images, got \(count)") }
+          guard count == folders.count * 4 else { fatalError("Missing images: \(count)") }
           SWIFT
-          swift "$RUNNER_TEMP/verify-screenshots.swift"
-          test "$(find screenshots -type f -name '*.png' | wc -l | tr -d ' ')" -eq 20
+          swift "$RUNNER_TEMP/verify-screenshots.swift" "$DEVICE_SLUG"
+          expected=4
+          if [[ "$DEVICE_SLUG" == iphone-duo ]]; then expected=8; fi
+          test "$(find screenshots -type f -name '*.png' | wc -l | tr -d ' ')" -eq "$expected"
 
       - name: Upload screenshots
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ios-screenshots
+          name: ios-screenshots-${{ matrix.device.slug }}
           path: screenshots/
+          overwrite: true
+          compression-level: 0
           if-no-files-found: warn
           retention-days: 14
 
@@ -399,7 +408,32 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ios-screenshot-diagnostics
+          name: ios-screenshot-diagnostics-${{ matrix.device.slug }}
           path: diagnostics/
+          overwrite: true
           if-no-files-found: warn
+          retention-days: 14
+
+      - name: Shut down simulator
+        if: always()
+        timeout-minutes: 2
+        run: |
+          if [[ -n "${SIMULATOR_UDID:-}" ]]; then
+            xcrun simctl shutdown "$SIMULATOR_UDID" || true
+          fi
+
+  merge_screenshots:
+    name: Merge all 20 screenshots
+    needs: capture_ios
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Merge verified device artifacts
+        uses: actions/upload-artifact/merge@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ios-screenshots
+          pattern: ios-screenshots-*
+          separate-directories: false
+          delete-merged: false
+          compression-level: 0
           retention-days: 14
