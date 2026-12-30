@@ -17,7 +17,7 @@ jobs:
   capture_ios:
     name: Capture ${{ matrix.device.name }}
     runs-on: xcode-27
-    timeout-minutes: 45
+    timeout-minutes: 65
     strategy:
       fail-fast: false
       max-parallel: 2
@@ -120,10 +120,90 @@ jobs:
           bundle=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' build/ios/iphonesimulator/Runner.app/Info.plist)
           echo "APP_BUNDLE_ID=$bundle" >> "$GITHUB_ENV"
 
+      - name: Build experimental hinge utility
+        if: matrix.device.slug == 'iphone-duo'
+        run: |
+          # Pinned revision; hinge works without DeviceHub or its GUI.
+          git init "$RUNNER_TEMP/devicehubctl"
+          git -C "$RUNNER_TEMP/devicehubctl" remote add origin https://github.com/ChrisThoma/devicehubctl.git
+          git -C "$RUNNER_TEMP/devicehubctl" fetch --depth 1 origin 1d7fafd80034886760a6c32b90b7f33477c574b5
+          git -C "$RUNNER_TEMP/devicehubctl" checkout --detach FETCH_HEAD
+          swift build --package-path "$RUNNER_TEMP/devicehubctl" -c release -j 2
+          bin=$(swift build --package-path "$RUNNER_TEMP/devicehubctl" -c release --show-bin-path)
+          echo "$bin" >> "$GITHUB_PATH"
+
+      - name: Boot selected simulator
+        timeout-minutes: 12
+        run: |
+          echo "Booting $DEVICE_NAME ($SIMULATOR_UDID)"
+          xcrun simctl bootstatus "$SIMULATOR_UDID" -b | tee diagnostics/boot.log
+          xcrun simctl status_bar "$SIMULATOR_UDID" override --time '9:41' --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 100 || true
+          xcrun simctl ui "$SIMULATOR_UDID" appearance light
+
+      - name: Capture portrait screenshots
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
+          # Shared runner-only helpers; preserve the same folder structure
+          # in both orientation artifacts.
+          cat > "$RUNNER_TEMP/capture-screenshots.sh" <<'BASH'
+          launch_app() {
+            xcrun simctl launch --terminate-running-process "$SIMULATOR_UDID" "$APP_BUNDLE_ID" -AppleLanguages '(ja)' -AppleLocale ja_JP
+            sleep 12
+          }
+
+          capture_pair() {
+            local folder=$1 orientation=$2 display=$3
+            local appearance
+            mkdir -p "screenshots/$orientation/$folder"
+            for appearance in light dark; do
+              echo "Capturing $folder/$orientation-$appearance.png"
+              xcrun simctl ui "$SIMULATOR_UDID" appearance "$appearance"
+              sleep 4
+              xcrun simctl io "$SIMULATOR_UDID" enumerate >> "diagnostics/$DEVICE_SLUG-displays.txt"
+              xcrun simctl io "$SIMULATOR_UDID" screenshot --type=png --display="$display" "screenshots/$orientation/$folder/$orientation-$appearance.png"
+            done
+          }
+
+          capture_orientation() {
+            local orientation=$1
+            if [[ "$DEVICE_SLUG" == iphone-duo ]]; then
+              devicehubctl "$SIMULATOR_UDID" hinge 0 2
+              sleep 5
+              capture_pair "$DEVICE_SLUG/outer" "$orientation" 1
+              devicehubctl "$SIMULATOR_UDID" hinge 180 2
+              sleep 5
+              capture_pair "$DEVICE_SLUG/inner" "$orientation" 3
+            else
+              capture_pair "$DEVICE_SLUG" "$orientation" 1
+            fi
+          }
+          BASH
+
+          source "$RUNNER_TEMP/capture-screenshots.sh"
+          xcrun simctl install "$SIMULATOR_UDID" build/ios/iphonesimulator/Runner.app
+          if [[ "$DEVICE_SLUG" == iphone-duo ]]; then
+            devicehubctl "$SIMULATOR_UDID" hinge 0 2
+            sleep 5
+          fi
+          launch_app
+          capture_orientation portrait
+
+      - name: Upload portrait screenshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ios-screenshots-${{ matrix.device.slug }}-portrait
+          path: screenshots/portrait/
+          overwrite: true
+          compression-level: 0
+          if-no-files-found: warn
+          retention-days: 14
+
       - name: Prepare headless orientation test
         run: |
-          # Generate a UI-test target in the checked-out project only. XCTest
-          # rotates the simulator without DeviceHub accessibility permissions.
+          # XCTest is needed only for the physical landscape rotation.
+          # App launch and screenshot capture are handled directly by simctl.
           mkdir -p ios/ScreenshotUITests
           cat > ios/ScreenshotUITests/ScreenshotUITests.swift <<'SWIFT'
           import Foundation
@@ -135,33 +215,23 @@ jobs:
               func testCapture() throws {
                   continueAfterFailure = false
                   executionTimeAllowance = 900
-                  let app = XCUIApplication(bundleIdentifier: "__APP_BUNDLE_ID__")
-                  app.launchArguments = ["-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP"]
-                  app.launch()
                   let control = try FileManager.default.url(
                       for: .documentDirectory, in: .userDomainMask,
                       appropriateFor: nil, create: true
                   ).appendingPathComponent("capture-control", isDirectory: true)
                   try FileManager.default.createDirectory(at: control, withIntermediateDirectories: true)
-                  for (name, orientation) in [
-                      ("portrait", UIDeviceOrientation.portrait),
-                      ("landscape", UIDeviceOrientation.landscapeLeft)
-                  ] {
-                      XCUIDevice.shared.orientation = orientation
-                      Thread.sleep(forTimeInterval: 5)
-                      XCTAssertTrue(app.wait(for: .runningForeground, timeout: 30))
-                      try Data().write(to: control.appendingPathComponent("ready-" + name), options: .atomic)
-                      let ack = control.appendingPathComponent("ack-" + name)
-                      let deadline = Date().addingTimeInterval(300)
-                      while !FileManager.default.fileExists(atPath: ack.path), Date() < deadline {
-                          Thread.sleep(forTimeInterval: 0.5)
-                      }
-                      XCTAssertTrue(FileManager.default.fileExists(atPath: ack.path), "Capture timed out: " + name)
+                  XCUIDevice.shared.orientation = .landscapeLeft
+                  Thread.sleep(forTimeInterval: 5)
+                  try Data().write(to: control.appendingPathComponent("ready-landscape"), options: .atomic)
+                  let ack = control.appendingPathComponent("ack-landscape")
+                  let deadline = Date().addingTimeInterval(300)
+                  while !FileManager.default.fileExists(atPath: ack.path), Date() < deadline {
+                      Thread.sleep(forTimeInterval: 0.5)
                   }
+                  XCTAssertTrue(FileManager.default.fileExists(atPath: ack.path), "Landscape capture timed out")
               }
           }
           SWIFT
-          sed -i '' "s/__APP_BUNDLE_ID__/$APP_BUNDLE_ID/g" ios/ScreenshotUITests/ScreenshotUITests.swift
 
           # Xcodeproj is normally preinstalled with CocoaPods on macOS runners.
           ruby -e 'require "xcodeproj"' || gem install xcodeproj --version 1.27.0 --no-document
@@ -231,30 +301,11 @@ jobs:
           runner_bundle=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$test_runner/Info.plist")
           echo "SCREENSHOT_RUNNER_BUNDLE=$runner_bundle" >> "$GITHUB_ENV"
 
-      - name: Build experimental hinge utility
-        if: matrix.device.slug == 'iphone-duo'
-        run: |
-          # Pinned revision; hinge works without DeviceHub or its GUI.
-          git init "$RUNNER_TEMP/devicehubctl"
-          git -C "$RUNNER_TEMP/devicehubctl" remote add origin https://github.com/ChrisThoma/devicehubctl.git
-          git -C "$RUNNER_TEMP/devicehubctl" fetch --depth 1 origin 1d7fafd80034886760a6c32b90b7f33477c574b5
-          git -C "$RUNNER_TEMP/devicehubctl" checkout --detach FETCH_HEAD
-          swift build --package-path "$RUNNER_TEMP/devicehubctl" -c release -j 2
-          bin=$(swift build --package-path "$RUNNER_TEMP/devicehubctl" -c release --show-bin-path)
-          echo "$bin" >> "$GITHUB_PATH"
-
-      - name: Boot selected simulator
-        timeout-minutes: 12
-        run: |
-          echo "Booting $DEVICE_NAME ($SIMULATOR_UDID)"
-          xcrun simctl bootstatus "$SIMULATOR_UDID" -b | tee diagnostics/boot.log
-          xcrun simctl status_bar "$SIMULATOR_UDID" override --time '9:41' --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 100 || true
-          xcrun simctl ui "$SIMULATOR_UDID" appearance light
-
-      - name: Capture orientation and appearance combinations
-        timeout-minutes: 18
+      - name: Capture landscape screenshots
+        timeout-minutes: 23
         run: |
           set -euo pipefail
+          source "$RUNNER_TEMP/capture-screenshots.sh"
           udid=$SIMULATOR_UDID
           slug=$DEVICE_SLUG
           test_pid=
@@ -266,40 +317,26 @@ jobs:
           trap cleanup EXIT
 
           wait_for_ready() {
-            local orientation=$1
-            echo "Waiting for XCTest: $orientation"
-            local deadline=$((SECONDS + 420))
+            echo "Waiting for XCTest: landscape"
+            local deadline=$((SECONDS + 720))
             local container
             while (( SECONDS < deadline )); do
               container=$(xcrun simctl get_app_container "$udid" "$SCREENSHOT_RUNNER_BUNDLE" data 2>/dev/null || true)
-              if [[ -n "$container" && -f "$container/Documents/capture-control/ready-$orientation" ]]; then
+              if [[ -n "$container" && -f "$container/Documents/capture-control/ready-landscape" ]]; then
                 control="$container/Documents/capture-control"
-                echo "XCTest ready: $orientation"
+                echo "XCTest ready: landscape"
                 return 0
               fi
               if ! kill -0 "$test_pid" 2>/dev/null; then
-                echo "UI test exited before $orientation was ready"
+                echo "UI test exited before landscape was ready"
                 tail -n 100 "diagnostics/$slug-xctest.log"
                 return 1
               fi
               sleep 2
             done
-            echo "Timed out waiting for $slug $orientation"
+            echo "Timed out waiting for $slug landscape"
             tail -n 100 "diagnostics/$slug-xctest.log"
             return 1
-          }
-
-          capture_pair() {
-            local folder=$1 orientation=$2 display=$3
-            local appearance
-            mkdir -p "screenshots/$folder"
-            for appearance in light dark; do
-              echo "Capturing $folder/$orientation-$appearance.png"
-              xcrun simctl ui "$udid" appearance "$appearance"
-              sleep 4
-              xcrun simctl io "$udid" enumerate >> "diagnostics/$slug-displays.txt"
-              xcrun simctl io "$udid" screenshot --type=png --display="$display" "screenshots/$folder/$orientation-$appearance.png"
-            done
           }
 
           echo "Starting XCTest on $DEVICE_NAME"
@@ -315,22 +352,28 @@ jobs:
             > "$log" 2>&1 &
           test_pid=$!
 
-          for orientation in portrait landscape; do
-            wait_for_ready "$orientation"
-            if [[ "$slug" == iphone-duo ]]; then
-              devicehubctl "$udid" hinge 0 2
-              sleep 5
-              capture_pair "$slug/outer" "$orientation" 1
-              devicehubctl "$udid" hinge 180 2
-              sleep 5
-              capture_pair "$slug/inner" "$orientation" 3
-            else
-              capture_pair "$slug" "$orientation" 1
-            fi
-            touch "$control/ack-$orientation"
-          done
+          wait_for_ready
+          xcrun simctl ui "$udid" appearance light
+          if [[ "$slug" == iphone-duo ]]; then
+            devicehubctl "$udid" hinge 0 2
+            sleep 5
+          fi
+          launch_app
+          capture_orientation landscape
+          touch "$control/ack-landscape"
           wait "$test_pid" || { tail -n 100 "$log"; exit 1; }
           test_pid=
+
+      - name: Upload landscape screenshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ios-screenshots-${{ matrix.device.slug }}-landscape
+          path: screenshots/landscape/
+          overwrite: true
+          compression-level: 0
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Verify device screenshots
         run: |
@@ -346,7 +389,7 @@ jobs:
               for orientation in ["portrait", "landscape"] {
                   var lightMean: CGFloat?
                   for appearance in ["light", "dark"] {
-                      let path = "screenshots/\(folder)/\(orientation)-\(appearance).png"
+                      let path = "screenshots/\(orientation)/\(folder)/\(orientation)-\(appearance).png"
                       guard let data = FileManager.default.contents(atPath: path),
                             let image = NSBitmapImageRep(data: data) else {
                           fatalError("Missing or unreadable screenshot: " + path)
@@ -392,17 +435,6 @@ jobs:
           expected=4
           if [[ "$DEVICE_SLUG" == iphone-duo ]]; then expected=8; fi
           test "$(find screenshots -type f -name '*.png' | wc -l | tr -d ' ')" -eq "$expected"
-
-      - name: Upload screenshots
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ios-screenshots-${{ matrix.device.slug }}
-          path: screenshots/
-          overwrite: true
-          compression-level: 0
-          if-no-files-found: warn
-          retention-days: 14
 
       - name: Upload diagnostics
         if: always()
