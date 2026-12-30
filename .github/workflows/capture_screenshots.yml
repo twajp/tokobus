@@ -16,7 +16,11 @@ defaults:
 jobs:
   capture_ios:
     runs-on: xcode-27
-    timeout-minutes: 40
+    timeout-minutes: 90
+
+    env:
+      IOS_RUNTIME: com.apple.CoreSimulator.SimRuntime.iOS-27-1
+      SCREENSHOT_TEST_BUNDLE: jp.twa.tokobus.screenshot-tests
 
     steps:
       - name: Checkout repository
@@ -31,22 +35,14 @@ jobs:
 
       - name: Inspect simulator environment
         run: |
-          mkdir -p screenshots
+          mkdir -p screenshots diagnostics
           xcodebuild -version
           xcrun simctl list runtimes
           xcrun simctl list devicetypes
-          xcrun simctl list devices available
-
-          runtime=com.apple.CoreSimulator.SimRuntime.iOS-27-1
-          if ! xcrun simctl list runtimes -j | jq -e --arg runtime "$runtime" '.runtimes[] | select(.identifier == $runtime and .isAvailable)' > /dev/null; then
+          if ! xcrun simctl list runtimes -j | jq -e --arg runtime "$IOS_RUNTIME" '.runtimes[] | select(.identifier == $runtime and .isAvailable)' > /dev/null; then
             xcodebuild -downloadPlatform iOS -buildVersion 27.1
           fi
-          device_type=$(xcrun simctl list devicetypes -j | jq -er '.devicetypes[] | select(.name == "iPhone Duo") | .identifier' | head -n 1)
-          udid=$(xcrun simctl list devices available -j | jq -r --arg runtime "$runtime" 'first(.devices[$runtime][]? | select(.name == "iPhone Duo") | .udid) // empty')
-          if [[ -z "$udid" ]]; then
-            udid=$(xcrun simctl create "iPhone Duo" "$device_type" "$runtime")
-          fi
-          echo "SIMULATOR_UDID=$udid" >> "$GITHUB_ENV"
+          xcrun simctl list devices available | tee diagnostics/devices.txt
 
       - name: Set up Flutter
         uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
@@ -58,13 +54,14 @@ jobs:
       - name: Install dependencies
         run: flutter pub get --enforce-lockfile
 
-      - name: Build simulator app
+      - name: Build screenshot app
         run: |
-          # Initialize the actual app's preferences from inside the sandbox.
-          # This entrypoint exists only in this CI job.
+          # This entrypoint is generated only on the runner. Reuse the app
+          # unchanged, but omit the production portrait-only orientation lock.
           cat > lib/screenshot_main.dart <<'DART'
           import 'package:flutter/widgets.dart';
           import 'package:package_info_plus/package_info_plus.dart';
+          import 'package:provider/provider.dart';
           import 'package:shared_preferences/shared_preferences.dart';
           import 'package:tokobus/main.dart' as app;
           import 'package:tokobus/services/theme_provider.dart';
@@ -78,35 +75,114 @@ jobs:
             if (!introSaved || !themeSaved) {
               throw StateError('Could not initialize screenshot preferences');
             }
-            app.main();
+            runApp(ChangeNotifierProvider(create: (_) => ThemeProvider(), child: const app.MyApp()));
           }
           DART
           flutter build ios --simulator --debug --no-pub --target=lib/screenshot_main.dart
-
-      - name: Boot simulator and install app
-        run: |
-          xcrun simctl bootstatus "$SIMULATOR_UDID" -b
-          app=build/ios/iphonesimulator/Runner.app
-          bundle=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Info.plist")
-          xcrun simctl install "$SIMULATOR_UDID" "$app"
+          bundle=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' build/ios/iphonesimulator/Runner.app/Info.plist)
           echo "APP_BUNDLE_ID=$bundle" >> "$GITHUB_ENV"
 
-          xcrun simctl status_bar "$SIMULATOR_UDID" override --time '9:41' --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 100 || true
-          xcrun simctl ui "$SIMULATOR_UDID" appearance light
-          xcrun simctl launch "$SIMULATOR_UDID" "$bundle" -AppleLanguages '(ja)' -AppleLocale ja_JP
-          sleep 15
-
-      - name: Capture initial simulator displays
+      - name: Prepare headless orientation test
         run: |
-          xcrun simctl io "$SIMULATOR_UDID" enumerate | tee screenshots/displays.txt
-          for display in 1 3; do
-            xcrun simctl io "$SIMULATOR_UDID" screenshot --type=jpeg --display="$display" "screenshots/initial-display-$display.jpg" || true
-          done
+          # Generate a UI-test target in the checked-out project only. XCTest
+          # rotates the simulator without DeviceHub accessibility permissions.
+          mkdir -p ios/ScreenshotUITests
+          cat > ios/ScreenshotUITests/ScreenshotUITests.swift <<'SWIFT'
+          import Foundation
+          import XCTest
+          import UIKit
+
+          final class ScreenshotUITests: XCTestCase {
+              @MainActor
+              func testCapture() throws {
+                  continueAfterFailure = false
+                  executionTimeAllowance = 900
+                  let app = XCUIApplication(bundleIdentifier: "__APP_BUNDLE_ID__")
+                  app.launchArguments = ["-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP"]
+                  app.launch()
+                  let control = try FileManager.default.url(
+                      for: .documentDirectory, in: .userDomainMask,
+                      appropriateFor: nil, create: true
+                  ).appendingPathComponent("capture-control", isDirectory: true)
+                  try FileManager.default.createDirectory(at: control, withIntermediateDirectories: true)
+                  for (name, orientation) in [
+                      ("portrait", UIDeviceOrientation.portrait),
+                      ("landscape", UIDeviceOrientation.landscapeLeft)
+                  ] {
+                      XCUIDevice.shared.orientation = orientation
+                      Thread.sleep(forTimeInterval: 5)
+                      XCTAssertTrue(app.wait(for: .runningForeground, timeout: 30))
+                      try Data().write(to: control.appendingPathComponent("ready-" + name), options: .atomic)
+                      let ack = control.appendingPathComponent("ack-" + name)
+                      let deadline = Date().addingTimeInterval(300)
+                      while !FileManager.default.fileExists(atPath: ack.path), Date() < deadline {
+                          Thread.sleep(forTimeInterval: 0.5)
+                      }
+                      XCTAssertTrue(FileManager.default.fileExists(atPath: ack.path), "Capture timed out: " + name)
+                  }
+              }
+          }
+          SWIFT
+          sed -i '' "s/__APP_BUNDLE_ID__/$APP_BUNDLE_ID/g" ios/ScreenshotUITests/ScreenshotUITests.swift
+
+          # Xcodeproj is normally preinstalled with CocoaPods on macOS runners.
+          ruby -e 'require "xcodeproj"' || gem install xcodeproj --version 1.27.0 --no-document
+          ruby <<'RUBY'
+          require 'xcodeproj'
+          require 'rexml/document'
+          project_path = 'ios/Runner.xcodeproj'
+          project = Xcodeproj::Project.open(project_path)
+          app = project.targets.find { |target| target.name == 'Runner' }
+          abort 'Runner target not found' unless app
+          test = project.new_target(:ui_test_bundle, 'ScreenshotUITests', :ios, '16.4')
+          test.add_dependency(app)
+          group = project.main_group.new_group('ScreenshotUITests', 'ScreenshotUITests')
+          test.add_file_references([group.new_file('ScreenshotUITests.swift')])
+          test.build_configurations.each do |config|
+            settings = config.build_settings
+            settings['PRODUCT_BUNDLE_IDENTIFIER'] = ENV.fetch('SCREENSHOT_TEST_BUNDLE')
+            settings['GENERATE_INFOPLIST_FILE'] = 'YES'
+            settings['TEST_TARGET_NAME'] = 'Runner'
+            settings['TARGETED_DEVICE_FAMILY'] = '1,2'
+            settings['SWIFT_VERSION'] = '5.0'
+            settings['CODE_SIGN_STYLE'] = 'Automatic'
+          end
+          project.save
+
+          # Preserve the Flutter scheme's build preparation, but run only the
+          # generated UI test rather than the project's ordinary unit tests.
+          scheme_dir = File.join(project_path, 'xcshareddata', 'xcschemes')
+          doc = REXML::Document.new(File.read(File.join(scheme_dir, 'Runner.xcscheme')))
+          testables = doc.elements['Scheme/TestAction/Testables']
+          testables.elements.to_a.each { |element| testables.delete_element(element) }
+          ref = testables.add_element('TestableReference', {'skipped' => 'NO', 'parallelizable' => 'NO'})
+          ref.add_element('BuildableReference', {
+            'BuildableIdentifier' => 'primary',
+            'BlueprintIdentifier' => test.uuid,
+            'BuildableName' => 'ScreenshotUITests.xctest',
+            'BlueprintName' => test.name,
+            'ReferencedContainer' => 'container:Runner.xcodeproj'
+          })
+          File.open(File.join(scheme_dir, 'ScreenshotUITests.xcscheme'), 'w') { |file| doc.write(file, 2) }
+          RUBY
+
+          xcodebuild build-for-testing \
+            -workspace ios/Runner.xcworkspace \
+            -scheme ScreenshotUITests \
+            -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/screenshot-build" \
+            -parallel-testing-enabled NO \
+            FLUTTER_TARGET=lib/screenshot_main.dart \
+            > diagnostics/build-for-testing.log 2>&1 || { tail -n 120 diagnostics/build-for-testing.log; exit 1; }
+
+          xctestrun=$(find "$RUNNER_TEMP/screenshot-build/Build/Products" -name '*.xctestrun' -print -quit)
+          test -n "$xctestrun"
+          echo "SCREENSHOT_XCTESTRUN=$xctestrun" >> "$GITHUB_ENV"
 
       - name: Build experimental hinge utility
         run: |
-          # Pinned upstream revision. The hinge command runs on the simulator
-          # without requiring DeviceHub or host Accessibility permissions.
+          # Pinned revision; hinge works without DeviceHub or its GUI.
           git init "$RUNNER_TEMP/devicehubctl"
           git -C "$RUNNER_TEMP/devicehubctl" remote add origin https://github.com/ChrisThoma/devicehubctl.git
           git -C "$RUNNER_TEMP/devicehubctl" fetch --depth 1 origin 1d7fafd80034886760a6c32b90b7f33477c574b5
@@ -115,76 +191,170 @@ jobs:
           bin=$(swift build --package-path "$RUNNER_TEMP/devicehubctl" -c release --show-bin-path)
           echo "$bin" >> "$GITHUB_PATH"
 
-      - name: Capture folded and unfolded screens
+      - name: Capture all device, orientation and appearance combinations
         run: |
-          devicehubctl "$SIMULATOR_UDID" hinge 0 2
-          sleep 5
-          xcrun simctl io "$SIMULATOR_UDID" screenshot --type=jpeg --display=1 screenshots/outer-light.jpg
-          xcrun simctl ui "$SIMULATOR_UDID" appearance dark
-          sleep 3
-          xcrun simctl io "$SIMULATOR_UDID" screenshot --type=jpeg --display=1 screenshots/outer-dark.jpg
+          set -euo pipefail
+          udid=
+          test_pid=
+          cleanup() {
+            if [[ -n "$test_pid" ]]; then kill "$test_pid" 2>/dev/null || true; fi
+            if [[ -n "$udid" ]]; then xcrun simctl shutdown "$udid" || true; fi
+          }
+          trap cleanup EXIT
 
-          devicehubctl "$SIMULATOR_UDID" hinge 180 2
-          sleep 5
-          xcrun simctl io "$SIMULATOR_UDID" screenshot --type=jpeg --display=3 screenshots/inner-dark.jpg
-          xcrun simctl ui "$SIMULATOR_UDID" appearance light
-          sleep 3
-          xcrun simctl io "$SIMULATOR_UDID" screenshot --type=jpeg --display=3 screenshots/inner-light.jpg
+          wait_for_ready() {
+            local orientation=$1
+            local deadline=$((SECONDS + 420))
+            local container
+            while (( SECONDS < deadline )); do
+              container=$(xcrun simctl get_app_container "$udid" "$SCREENSHOT_TEST_BUNDLE.xctrunner" data 2>/dev/null || true)
+              if [[ -n "$container" && -f "$container/Documents/capture-control/ready-$orientation" ]]; then
+                control="$container/Documents/capture-control"
+                return 0
+              fi
+              if ! kill -0 "$test_pid" 2>/dev/null; then
+                echo "UI test exited before $orientation was ready"
+                tail -n 100 "diagnostics/$slug-xctest.log"
+                return 1
+              fi
+              sleep 2
+            done
+            echo "Timed out waiting for $slug $orientation"
+            tail -n 100 "diagnostics/$slug-xctest.log"
+            return 1
+          }
 
-      - name: Verify captured image dimensions and brightness
+          capture_pair() {
+            local folder=$1 orientation=$2 display=$3
+            local appearance
+            mkdir -p "screenshots/$folder"
+            for appearance in light dark; do
+              xcrun simctl ui "$udid" appearance "$appearance"
+              sleep 4
+              xcrun simctl io "$udid" enumerate >> "diagnostics/$slug-displays.txt"
+              xcrun simctl io "$udid" screenshot --type=png --display="$display" "screenshots/$folder/$orientation-$appearance.png"
+            done
+          }
+
+          capture_device() {
+            local device_name=$1 device_type=$2
+            slug=$3
+            local orientation
+            echo "::group::$device_name"
+            udid=$(xcrun simctl list devices available -j | jq -r --arg runtime "$IOS_RUNTIME" --arg type "$device_type" 'first(.devices[$runtime][]? | select(.deviceTypeIdentifier == $type) | .udid) // empty')
+            if [[ -z "$udid" ]]; then
+              udid=$(xcrun simctl create "$device_name" "$device_type" "$IOS_RUNTIME")
+            fi
+            xcrun simctl bootstatus "$udid" -b
+            xcrun simctl status_bar "$udid" override --time '9:41' --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 100 || true
+            xcrun simctl ui "$udid" appearance light
+
+            xcodebuild test-without-building \
+              -xctestrun "$SCREENSHOT_XCTESTRUN" \
+              -destination "platform=iOS Simulator,id=$udid" \
+              -parallel-testing-enabled NO \
+              -resultBundlePath "$RUNNER_TEMP/$slug.xcresult" \
+              > "diagnostics/$slug-xctest.log" 2>&1 &
+            test_pid=$!
+
+            for orientation in portrait landscape; do
+              wait_for_ready "$orientation"
+              if [[ "$slug" == iphone-duo ]]; then
+                devicehubctl "$udid" hinge 0 2
+                sleep 5
+                capture_pair "$slug/outer" "$orientation" 1
+                devicehubctl "$udid" hinge 180 2
+                sleep 5
+                capture_pair "$slug/inner" "$orientation" 3
+              else
+                capture_pair "$slug" "$orientation" 1
+              fi
+              touch "$control/ack-$orientation"
+            done
+            wait "$test_pid" || { tail -n 100 "diagnostics/$slug-xctest.log"; return 1; }
+            test_pid=
+            xcrun simctl shutdown "$udid"
+            udid=
+            echo "::endgroup::"
+          }
+
+          capture_device 'iPhone 18 Pro' 'com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro' iphone-18-pro
+          capture_device 'iPhone 18 Pro Max' 'com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro-Max' iphone-18-pro-max
+          capture_device 'iPad Pro 13-inch (M5)' 'com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M5-12GB' ipad-pro-13-inch-m5
+          capture_device 'iPhone Duo' 'com.apple.CoreSimulator.SimDeviceType.iPhone-Duo' iphone-duo
+
+      - name: Verify all 20 screenshots
         run: |
           cat > "$RUNNER_TEMP/verify-screenshots.swift" <<'SWIFT'
           import AppKit
           import Foundation
 
-          var averages: [String: CGFloat] = [:]
-
-          for path in CommandLine.arguments.dropFirst() {
-              guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
-                    let image = NSBitmapImageRep(data: data) else {
-                  fatalError("Cannot read " + path)
-              }
-              let w = image.pixelsWide
-              let h = image.pixelsHigh
-              let name = URL(fileURLWithPath: path).lastPathComponent
-              let expected = name.hasPrefix("outer-") ? [1398, 2034] : [2007, 2853]
-              guard [w, h].sorted() == expected else {
-                  fatalError("Unexpected dimensions for " + path + ": " + String(w) + "x" + String(h))
-              }
-              var maxBrightness: CGFloat = 0
-              var sum: CGFloat = 0
-              var samples = 0
-              for y in stride(from: 0, to: h, by: max(h / 80, 1)) {
-                  for x in stride(from: 0, to: w, by: max(w / 80, 1)) {
-                      if let c = image.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) {
-                          maxBrightness = max(maxBrightness, max(c.redComponent, max(c.greenComponent, c.blueComponent)))
-                          sum += (c.redComponent + c.greenComponent + c.blueComponent) / 3
-                          samples += 1
+          let folders = ["iphone-18-pro", "iphone-18-pro-max", "ipad-pro-13-inch-m5", "iphone-duo/outer", "iphone-duo/inner"]
+          var count = 0
+          for folder in folders {
+              var portraitSize: [Int]?
+              for orientation in ["portrait", "landscape"] {
+                  var lightMean: CGFloat?
+                  for appearance in ["light", "dark"] {
+                      let path = "screenshots/\(folder)/\(orientation)-\(appearance).png"
+                      guard let data = FileManager.default.contents(atPath: path),
+                            let image = NSBitmapImageRep(data: data) else {
+                          fatalError("Missing or unreadable screenshot: " + path)
                       }
+                      let w = image.pixelsWide, h = image.pixelsHigh
+                      guard orientation == "portrait" ? w < h : w > h else {
+                          fatalError("Incorrect screenshot orientation: \(path) (\(w)x\(h))")
+                      }
+                      let size = [w, h].sorted()
+                      if let previous = portraitSize {
+                          guard size == previous else { fatalError("Inconsistent screenshot dimensions: " + path) }
+                      } else { portraitSize = size }
+                      if folder == "iphone-duo/outer" {
+                          guard size == [1398, 2034] else { fatalError("Incorrect outer display: " + path) }
+                      } else if folder == "iphone-duo/inner" {
+                          guard size == [2007, 2853] else { fatalError("Incorrect inner display: " + path) }
+                      }
+                      var maxBrightness: CGFloat = 0, sum: CGFloat = 0
+                      var samples = 0
+                      for y in stride(from: 0, to: h, by: max(h / 80, 1)) {
+                          for x in stride(from: 0, to: w, by: max(w / 80, 1)) {
+                              if let color = image.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) {
+                                  maxBrightness = max(maxBrightness, max(color.redComponent, max(color.greenComponent, color.blueComponent)))
+                                  sum += (color.redComponent + color.greenComponent + color.blueComponent) / 3
+                                  samples += 1
+                              }
+                          }
+                      }
+                      guard samples > 0, maxBrightness > 0.08 else { fatalError("Inactive display: " + path) }
+                      let mean = sum / CGFloat(samples)
+                      if appearance == "light" { lightMean = mean }
+                      else {
+                          guard let lightMean, lightMean > mean + 0.1 else { fatalError("Appearance did not change: " + path) }
+                      }
+                      count += 1
+                      print("\(path): \(w)x\(h), mean brightness \(mean)")
                   }
               }
-              guard samples > 0, maxBrightness > 0.08 else {
-                  fatalError("Display appears inactive (black): " + path)
-              }
-              let average = sum / CGFloat(samples)
-              averages[name] = average
-              print(path + ": " + String(w) + "x" + String(h) + ", non-black, mean brightness " + String(describing: average))
           }
-          for display in ["outer", "inner"] {
-              guard let light = averages[display + "-light.jpg"],
-                    let dark = averages[display + "-dark.jpg"],
-                    light > dark + 0.1 else {
-                  fatalError("Light and dark captures do not have the expected brightness difference: " + display)
-              }
-          }
+          guard count == 20 else { fatalError("Expected 20 images, got \(count)") }
           SWIFT
-          swift "$RUNNER_TEMP/verify-screenshots.swift" screenshots/outer-light.jpg screenshots/outer-dark.jpg screenshots/inner-light.jpg screenshots/inner-dark.jpg
+          swift "$RUNNER_TEMP/verify-screenshots.swift"
+          test "$(find screenshots -type f -name '*.png' | wc -l | tr -d ' ')" -eq 20
 
-      - name: Upload screenshots and diagnostics
+      - name: Upload screenshots
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: iphone-duo-screenshots
+          name: ios-screenshots
           path: screenshots/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ios-screenshot-diagnostics
+          path: diagnostics/
           if-no-files-found: warn
           retention-days: 14
