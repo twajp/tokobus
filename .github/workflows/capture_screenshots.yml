@@ -20,7 +20,7 @@ defaults:
 env:
   XCODE_VERSION: '27.3'
   IOS_VERSION: '27.3'
-  ANDROID_API_LEVEL: '37'
+  ANDROID_API_LEVEL: '37.0'
   NODE_VERSION: '24.24.0'
   PYTHON_VERSION: '3.12'
   APPIUM_VERSION: '4.2.0'
@@ -35,7 +35,7 @@ jobs:
     timeout-minutes: 90
     strategy:
       fail-fast: false
-      max-parallel: 4
+      max-parallel: 2
       matrix:
         device:
           - name: Pixel 8
@@ -166,17 +166,10 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      - name: Build Android screenshot app
-        if: matrix.device.platform == 'android'
-        timeout-minutes: 25
-        run: |
-          sdkmanager --install "platforms;android-$ANDROID_API_LEVEL" "build-tools;37.0.0"
-          flutter build apk --debug --target-platform android-x64 --no-pub --target=lib/screenshot_main.dart
-
-      - name: Capture Android screenshots with Appium
+      - name: Build and capture Android screenshots with Appium
         if: matrix.device.platform == 'android'
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
-        timeout-minutes: 40
+        timeout-minutes: 60
         with:
           api-level: ${{ env.ANDROID_API_LEVEL }}
           target: google_apis
@@ -184,6 +177,8 @@ jobs:
           profile: ${{ matrix.device.profile }}
           emulator-options: -no-window -gpu swiftshader -no-snapshot -noaudio -no-boot-anim
           disable-animations: true
+          # The action installs the SDK and configures PATH before this hook.
+          pre-emulator-launch-script: flutter build apk --debug --target-platform android-x64 --no-pub --target=lib/screenshot_main.dart
           script: bash -o pipefail -c 'python -u "$SCREENSHOT_SCRIPTS/capture.py" 2>&1 | tee diagnostics/capture.log'
 
       - name: Upload device screenshots

@@ -6,6 +6,7 @@ import json
 import os
 import re
 import subprocess
+import tempfile
 import time
 import traceback
 import urllib.request
@@ -47,7 +48,7 @@ class Metrics:
 def image_metrics(data: bytes) -> Metrics:
     with Image.open(io.BytesIO(data)) as image:
         if image.format != "PNG":
-            raise ValueError("Appium did not return a PNG")
+            raise ValueError("Screenshot is not a PNG")
         image.load()
         sample = image.convert("RGB").resize((80, 80), Image.Resampling.NEAREST)
         histogram = sample.histogram()
@@ -114,7 +115,7 @@ def display_id(entries: list[dict], expected: tuple[int, int]) -> int:
     return matches[0]
 
 
-def prepare_duo(driver, display: Display) -> None:
+def prepare_duo(driver, display: Display) -> int:
     driver.execute_script("mobile: setSimulatedHingeAngle", {"angle": display.hinge_angle})
     deadline = time.monotonic() + 45
     while time.monotonic() < deadline:
@@ -141,7 +142,7 @@ def prepare_duo(driver, display: Display) -> None:
             continue
         driver.update_settings({"currentDisplayId": target})
         print(f"Selected {display.folder} (display {target})", flush=True)
-        return
+        return target
     raise RuntimeError(f"Could not identify {display.folder}")
 
 
@@ -178,8 +179,34 @@ def orientation_candidates(display: Display, target: str) -> tuple[str, ...]:
     return (opposite, requested) if display.hinge_angle == 180 else (requested, opposite)
 
 
+def preserve_duo_native_resolution(data: bytes, serial: str, display: Display,
+                                   selected_display: int) -> bytes:
+    # WDA returned 2006x2852 for the 2007x2853 inner display in the first CI run.
+    # Keep Appium as the primary capture API, but obtain the unmodified native PNG
+    # for precisely that observed rounding case. Other discrepancies still fail
+    # the existing strict image validation.
+    if display.folder != "iphone-duo/inner":
+        return data
+    with Image.open(io.BytesIO(data)) as image:
+        rounded = image.format == "PNG" and tuple(sorted(image.size)) == tuple(
+            dimension - 1 for dimension in display.size
+        )
+    if not rounded:
+        return data
+    print(f"Appium returned a rounded inner display image; capturing display {selected_display} with simctl", flush=True)
+    with tempfile.TemporaryDirectory(prefix="duo-screenshot-") as directory:
+        path = Path(directory) / "screenshot.png"
+        subprocess.run(
+            ["xcrun", "simctl", "io", serial, "screenshot", "--type=png",
+             f"--display={selected_display}", str(path)],
+            check=True, timeout=75,
+        )
+        return path.read_bytes()
+
+
 def capture_variant(driver, platform: str, serial: str, display: Display,
-                    orientation: str, appearance: str, light: Metrics | None = None) -> Metrics:
+                    orientation: str, appearance: str, light: Metrics | None = None,
+                    *, selected_display: int | None = None) -> Metrics:
     destination = OUTPUT / platform / display.folder / f"{orientation}-{appearance}.png"
     destination.parent.mkdir(parents=True, exist_ok=True)
     last_error = None
@@ -192,9 +219,10 @@ def capture_variant(driver, platform: str, serial: str, display: Display,
                 try:
                     driver.orientation = candidate
                     time.sleep(6)
-                    # Save only screenshots from Appium; do not rotate, resize,
-                    # crop or substitute a screenshot from another display.
+                    # Capture through Appium first. Never rotate, resize or crop.
                     data = driver.get_screenshot_as_png()
+                    if platform == "ios" and selected_display is not None:
+                        data = preserve_duo_native_resolution(data, serial, display, selected_display)
                     metrics = validate(data, display, orientation, light)
                     destination.write_bytes(data)
                     print(f"Saved {destination}", flush=True)
@@ -218,17 +246,20 @@ def capture_variant(driver, platform: str, serial: str, display: Display,
 def capture_all(driver, platform: str, serial: str, displays: list[Display]) -> None:
     failures = []
     for display in displays:
+        selected_display = None
         if display.hinge_angle is not None:
             try:
-                prepare_duo(driver, display)
+                selected_display = prepare_duo(driver, display)
             except Exception:
                 traceback.print_exc()
                 failures.append(display.folder)
                 continue
         for orientation in ORIENTATIONS:
             try:
-                light = capture_variant(driver, platform, serial, display, orientation, "light")
-                capture_variant(driver, platform, serial, display, orientation, "dark", light)
+                light = capture_variant(driver, platform, serial, display, orientation, "light",
+                                        selected_display=selected_display)
+                capture_variant(driver, platform, serial, display, orientation, "dark", light,
+                                selected_display=selected_display)
             except Exception:
                 traceback.print_exc()
                 failures.append(f"{display.folder}/{orientation}")

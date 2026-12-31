@@ -86,6 +86,39 @@ class CaptureTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             capture.display_id(entries, (1206, 2622))
 
+    def test_duo_inner_native_resolution_fallback(self):
+        display = capture.Display("iphone-duo/inner", (2007, 2853), 180)
+        for orientation, rounded_size, native_size in [
+            ("portrait", (2006, 2852), (2007, 2853)),
+            ("landscape", (2852, 2006), (2853, 2007)),
+        ]:
+            rounded = png(rounded_size, "white")
+            native = png(native_size, "white")
+
+            def simctl(command, **kwargs):
+                self.assertEqual(command[:-1], [
+                    "xcrun", "simctl", "io", "simulator-uuid", "screenshot",
+                    "--type=png", "--display=117",
+                ])
+                self.assertTrue(kwargs["check"])
+                Path(command[-1]).write_bytes(native)
+
+            with patch.object(capture.subprocess, "run", side_effect=simctl) as command:
+                result = capture.preserve_duo_native_resolution(rounded, "simulator-uuid", display, 117)
+                command.assert_called_once()
+                self.assertEqual(result, native)
+                capture.validate(result, display, orientation)
+
+            # Native Appium images and other incorrect sizes do not trigger a
+            # fallback; the strict validator still rejects a wrong display.
+            invalid = png((1398, 2034), "white")
+            with patch.object(capture.subprocess, "run") as command:
+                self.assertEqual(capture.preserve_duo_native_resolution(native, "simulator-uuid", display, 117), native)
+                self.assertEqual(capture.preserve_duo_native_resolution(invalid, "simulator-uuid", display, 117), invalid)
+                command.assert_not_called()
+                with self.assertRaises(ValueError):
+                    capture.validate(invalid, display, orientation)
+
     def test_all_28_paths(self):
         cases = [
             ("ios", "iphone-18-pro"), ("ios", "iphone-18-pro-max"),

@@ -25,12 +25,12 @@ android/
   pixel-tablet/
 ```
 
-各画面のフォルダには `portrait-light.png`、`portrait-dark.png`、`landscape-light.png`、`landscape-dark.png` が入る。元のPNGを加工せず保存する。各機種の画像と診断ログも個別に保持するため、一部のジョブが失敗しても取得済み画像を確認できる。
+各画面のフォルダには `portrait-light.png`、`portrait-dark.png`、`landscape-light.png`、`landscape-dark.png` が入る。元のPNGを加工せず保存する。Duo内側について、Appiumがネイティブ解像度より縦横とも1px小さい画像を返す既知のケースに限り、同じディスプレイを `simctl` で撮影し直す。解像度の検証は緩和しない。各機種の画像と診断ログも個別に保持するため、一部のジョブが失敗しても取得済み画像を確認できる。
 
 ## 実装
 
 - `capture.py`：公式Appium Python Clientでセッションを開始し、アプリ起動・回転・撮影を共通化する。Duoの開閉と画面選択にはXCUITestドライバーの `mobile: setSimulatedHingeAngle`・`mobile: getSimulatedHingeAngle`・`mobile: listDisplays`・`currentDisplayId` を使う。ディスプレイのIDは固定せず、解像度から選択する。iOSの明暗切替はAppium、AndroidはローカルADBの `cmd uimode night` を使う。Appiumのリモートシェル機能は有効にしない。
-- `prepare-ios-simulator.sh`：指定のiOSランタイムと対応機種を準備する。Androidの起動・終了はAndroid Emulator Runnerに任せる。
+- `prepare-ios-simulator.sh`：指定のiOSランタイムと対応機種を準備する。AndroidのSDK準備・起動・終了はAndroid Emulator Runnerに任せる。APKのビルドはSDK準備後、エミュレーター起動前のフックで実行する。API 37のSDKパッケージ識別子は `37.0`。
 - `screenshot_main.dart`：CI専用エントリーポイント。本番の向き制限と初回案内を回避し、システムのテーマ設定に従う。ランナー上でのみ `lib/` にコピーする。
 - `requirements.txt`：Appiumクライアントと画像検証用Pillowの直接依存バージョン。
 - `test_capture.py`：モックによるパス・枚数・画面選択・画像検証のユニットテスト。`python -m unittest discover -s .github/scripts/screenshots -p 'test_*.py'` で実行できる。
