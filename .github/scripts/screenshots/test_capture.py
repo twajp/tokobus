@@ -57,7 +57,8 @@ class FakeDriver:
     def get_screenshot_as_png(self):
         w, h = self.panel.size
         portrait = self.orientation == "PORTRAIT"
-        if self.panel.hinge_angle == 180:
+        # Reproduce the rotation behavior observed on Duo inner and Pixel Tablet.
+        if self.panel.hinge_angle == 180 or self.panel.folder == "pixel-tablet":
             portrait = not portrait
         return png((w, h) if portrait else (h, w), "white" if self.appearance == "light" else "#222222")
 
@@ -85,6 +86,24 @@ class CaptureTests(unittest.TestCase):
         self.assertEqual(capture.display_id(entries, (2007, 2853)), 42)
         with self.assertRaises(ValueError):
             capture.display_id(entries, (1206, 2622))
+
+    def test_android_natural_orientation(self):
+        with patch.object(capture, "adb", return_value="Physical size: 1080x2400") as adb:
+            phone = capture.android_display("emulator-5554", "pixel-8")
+            adb.assert_called_once_with("emulator-5554", "shell", "wm", "size")
+        self.assertEqual(phone.size, (1080, 2400))
+        self.assertEqual(capture.orientation_candidates(phone, "portrait"), ("PORTRAIT",))
+        self.assertEqual(capture.orientation_candidates(phone, "landscape"), ("LANDSCAPE",))
+
+        with patch.object(capture, "adb", return_value="Physical size: 2560x1600\nOverride size: 1200x1920"):
+            tablet = capture.android_display("emulator-5554", "tablet")
+        self.assertEqual(tablet.size, (1200, 1920))
+        self.assertEqual(capture.orientation_candidates(tablet, "portrait"), ("LANDSCAPE", "PORTRAIT"))
+        self.assertEqual(capture.orientation_candidates(tablet, "landscape"), ("PORTRAIT", "LANDSCAPE"))
+
+        with patch.object(capture, "adb", return_value="Override size: 1200x1920"):
+            with self.assertRaises(ValueError):
+                capture.android_display("emulator-5554", "tablet")
 
     # TODO(appium-duo-resolution): Remove this test when the workaround is deleted.
     def test_duo_inner_native_resolution_fallback(self):
@@ -132,8 +151,10 @@ class CaptureTests(unittest.TestCase):
                 root = Path(temp) / slug
                 output = root / "screenshots"
                 diagnostics = root / "diagnostics"
-                with patch.object(capture, "OUTPUT", output), patch.object(capture, "DIAGNOSTICS", diagnostics), patch.object(capture, "android_size", return_value=(1600, 2560) if slug == "pixel-tablet" else (1080, 2400)):
-                    displays = capture.displays_for(platform, slug, "emulator-5554")
+                wm_size = "Physical size: 2560x1600" if slug == "pixel-tablet" else "Physical size: 1080x2400"
+                with patch.object(capture, "OUTPUT", output), patch.object(capture, "DIAGNOSTICS", diagnostics):
+                    with patch.object(capture, "adb", return_value=wm_size):
+                        displays = capture.displays_for(platform, slug, "emulator-5554")
                     driver = FakeDriver(displays)
 
                     def adb_theme(serial, *args):
@@ -152,6 +173,7 @@ class CaptureTests(unittest.TestCase):
                         for appearance in ("light", "dark")
                     }
                     self.assertEqual(got, expected)
+                    self.assertFalse(list(diagnostics.rglob("*.png")), "Unexpected failed capture")
                     self.assertEqual("mobile: setSimulatedHingeAngle" in driver.calls, slug == "iphone-duo")
                     count += len(got)
         self.assertEqual(count, 28)

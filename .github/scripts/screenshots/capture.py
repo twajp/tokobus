@@ -36,6 +36,7 @@ class Display:
     folder: str
     size: tuple[int, int]
     hinge_angle: int | None = None
+    android_natural_landscape: bool = False
 
 
 @dataclass(frozen=True)
@@ -81,19 +82,23 @@ def adb(serial: str, *args: str) -> str:
     ).strip()
 
 
-def android_size(serial: str) -> tuple[int, int]:
+def android_display(serial: str, slug: str) -> Display:
     result = adb(serial, "shell", "wm", "size")
     print(result, flush=True)
-    # An override, if present, is the effective emulated display resolution.
-    matches = re.findall(r"(?:Physical|Override) size: (\d+)x(\d+)", result)
-    if not matches:
+    physical = re.search(r"Physical size: (\d+)x(\d+)", result)
+    override = re.search(r"Override size: (\d+)x(\d+)", result)
+    if physical is None:
         raise ValueError(f"Unable to read Android display resolution: {result}")
-    return tuple(sorted(map(int, matches[-1])))
+    # Physical dimensions identify the natural orientation; an override, if
+    # present, determines the effective resolution for screenshot validation.
+    width, height = map(int, physical.groups())
+    size = tuple(sorted(map(int, (override or physical).groups())))
+    return Display(slug, size, android_natural_landscape=width > height)
 
 
 def displays_for(platform: str, slug: str, serial: str) -> list[Display]:
     if platform == "android":
-        return [Display(slug, android_size(serial))]
+        return [android_display(serial, slug)]
     if slug == "iphone-duo":
         return [
             Display(f"{slug}/outer", IOS_SIZES[f"{slug}/outer"], 0),
@@ -171,9 +176,14 @@ def relaunch(driver, platform: str) -> None:
 
 def orientation_candidates(display: Display, target: str) -> tuple[str, ...]:
     requested = target.upper()
+    opposite = "LANDSCAPE" if requested == "PORTRAIT" else "PORTRAIT"
+    if display.android_natural_landscape:
+        # UiAutomator2's rotation is relative to the natural orientation.
+        # On landscape-native devices (e.g. Pixel Tablet), try the opposite
+        # command first. Validation always checks the actual PNG orientation.
+        return (opposite, requested)
     if display.hinge_angle is None:
         return (requested,)
-    opposite = "LANDSCAPE" if requested == "PORTRAIT" else "PORTRAIT"
     # As in the native implementation, Duo's inner panel may report an
     # orientation quarter-turned relative to its physical screenshot.
     return (opposite, requested) if display.hinge_angle == 180 else (requested, opposite)
