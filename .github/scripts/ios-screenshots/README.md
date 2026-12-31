@@ -1,48 +1,18 @@
-# iOS screenshots
+# XCUIAutomation 撮影検証
 
-[Capture iOS Screenshots](../../workflows/capture_screenshots.yml) を Actions から手動で実行する。
-撮影用のワークフローやスクリプトの変更時にも実行する。
-通常のアプリ変更・タグ作成では自動実行しない。
+この実験ブランチは、Xcode 27.3 / iOS 27.3 の公開 API で iPhone Duo の8パターン（外側・内側 × 縦・横 × ライト・ダーク）を撮影できるか検証する。従来の20枚撮影ワークフローは `experiment/iphone-duo-screenshots` に保持している。
 
-## 撮影対象
+- 開閉：`XCUIDevice.shared.hinge.angle`
+- 回転：`XCUIDevice.shared.orientation`
+- テーマ：`XCUIDevice.shared.appearance`
+- 撮影：`XCUIScreen.screens` / `screenshot()`
 
-- iPhone 18 Pro
-- iPhone 18 Pro Max
-- iPad Pro 13-inch (M5)
-- iPhone Duo（外側・内側）
+実験では非公開 HID API を一切呼び出さない。iOS 27.3 の対応ランタイムがなければダウンロードを試み、利用できない場合は失敗として記録する。
 
-各画面について縦・横 × ライト・ダークの4枚、計20枚を撮影する。
-全ジョブ成功後、統合アーティファクト `ios-screenshots` に以下の構成で保存する。
+撮影結果は `ios-screenshots-xcui-duo` に `iphone-duo/outer/` と `iphone-duo/inner/` の構成で保存する。各フォルダには `portrait-light.png`、`portrait-dark.png`、`landscape-light.png`、`landscape-dark.png` が入る。途中の画像と診断ログも取得できる。
 
-```
-iphone-18-pro/
-iphone-18-pro-max/
-ipad-pro-13-inch-m5/
-iphone-duo/outer/
-iphone-duo/inner/
-```
+既存の撮影用 Dart エントリーポイント、生成用 XCTest ターゲット、画像検証処理を再利用する。従来のヘルパーは実験ブランチに残っているがこのワークフローでは実行しない。本番アプリは変更しない。
 
-各フォルダには `portrait-light.png`、`portrait-dark.png`、
-`landscape-light.png`、`landscape-dark.png` が入る。
-途中で失敗した場合も撮影済みの画像と診断ログを確認できる。
-失敗したジョブだけを再実行できるよう、機種ごとのアーティファクトは統合後も保持する。
+公開 API の実際の回転・画面切り替え・撮影が確認できたら、通常機種にも適用し、不要になった処理を整理する。
 
-## 実装
-
-- `prepare-simulator.sh`：指定ランタイム・機種の Simulator を選択または作成する。
-- `screenshot_main.dart`：撮影用エントリーポイント。初回案内と本番の縦向き制限を回避し、システムのテーマ設定に従う。
-- `capture.sh` / `run-with-timeout.py`：アプリ起動・姿勢変更・撮影を実行し、各 Simulator 操作のタイムアウトと再試行を管理する。
-- `prepare-xctest.sh` / `configure-xctest.rb` / `ScreenshotUITests.swift`：通常機種の横向き撮影用 XCTest を一時的に構成する。
-- `duo-pose.m` / `duo-pose-entitlements.plist`：Duo の開閉・回転を制御する Simulator 専用ヘルパー。
-- `check-duo-image.swift` / `verify-screenshots.swift`：画面の向き、寸法、黒画面、ライト・ダークの差、枚数を検証する。
-
-撮影用の Dart エントリーポイント、XCTest ターゲット、Scheme はランナー上でのみ生成・変更し、本番アプリには含めない。
-
-## Xcode / iOS の更新
-
-ワークフローに Xcode と iOS のバージョンを固定している。
-iPhone Duo は同じ iOS バージョンでも専用のランタイム識別子を使用する。
-Duo の姿勢制御は Simulator の非公開 HID API に依存するため、
-Xcode / iOS 更新時は外側・内側の解像度と回転を再検証する。
-実装の参照先：[Appium #81](https://github.com/appium/appium-ios/pull/81)、
-[Appium #156](https://github.com/appium/appium-ios/pull/156)。
+参考：[Xcode 27.3 リリースノート](https://developer.apple.com/documentation/xcode-release-notes/xcode-27_3-release-notes)・[XCUIHinge](https://developer.apple.com/documentation/xcuiautomation/xcuihinge)・[XCUIScreen](https://developer.apple.com/documentation/xcuiautomation/xcuiscreen)。

@@ -1,10 +1,10 @@
-name: Capture iOS Screenshots
+name: Capture iOS Screenshots (XCUIAutomation Experiment)
 
 on:
   workflow_dispatch:
   push:
     branches:
-      - '**'
+      - experiment/ios-screenshots-xcui
     paths:
       - .github/workflows/capture_screenshots.yml
       - .github/scripts/ios-screenshots/**
@@ -18,43 +18,20 @@ defaults:
     shell: bash
 
 env:
-  XCODE_VERSION: '27.2'
-  IOS_VERSION: '27.2'
+  XCODE_VERSION: '27.3'
+  IOS_VERSION: '27.3'
   SCREENSHOT_SCRIPTS: .github/scripts/ios-screenshots
   SCREENSHOT_TEST_BUNDLE: jp.twa.tokobus.screenshot-tests
 
 jobs:
-  capture_ios:
-    name: Capture ${{ matrix.device.name }}
+  capture_duo:
+    name: Capture iPhone Duo using XCUIAutomation
     runs-on: xcode-27
-    timeout-minutes: 65
-    strategy:
-      fail-fast: false
-      max-parallel: 2
-      matrix:
-        device:
-          - name: iPhone 18 Pro
-            slug: iphone-18-pro
-            type: com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro
-            runtime: com.apple.CoreSimulator.SimRuntime.iOS-27-2
-          - name: iPhone 18 Pro Max
-            slug: iphone-18-pro-max
-            type: com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro-Max
-            runtime: com.apple.CoreSimulator.SimRuntime.iOS-27-2
-          - name: iPad Pro 13-inch (M5)
-            slug: ipad-pro-13-inch-m5
-            type: com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M5-12GB
-            runtime: com.apple.CoreSimulator.SimRuntime.iOS-27-2
-          - name: iPhone Duo
-            slug: iphone-duo
-            type: com.apple.CoreSimulator.SimDeviceType.iPhone-Duo
-            # Duo uses a device-specific runtime, even with the same iOS version.
-            runtime: com.apple.CoreSimulator.SimRuntime.iOS-27-2-iPhone19-4
+    timeout-minutes: 90
     env:
-      DEVICE_NAME: ${{ matrix.device.name }}
-      DEVICE_SLUG: ${{ matrix.device.slug }}
-      DEVICE_TYPE: ${{ matrix.device.type }}
-      IOS_RUNTIME: ${{ matrix.device.runtime }}
+      DEVICE_NAME: iPhone Duo
+      DEVICE_SLUG: iphone-duo
+      DEVICE_TYPE: com.apple.CoreSimulator.SimDeviceType.iPhone-Duo
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -66,7 +43,8 @@ jobs:
         with:
           xcode-version: ${{ env.XCODE_VERSION }}
 
-      - name: Prepare simulator
+      - name: Prepare iOS simulator
+        timeout-minutes: 30
         run: bash "$SCREENSHOT_SCRIPTS/prepare-simulator.sh"
 
       - name: Set up Flutter
@@ -83,72 +61,54 @@ jobs:
         run: |
           cp "$SCREENSHOT_SCRIPTS/screenshot_main.dart" lib/screenshot_main.dart
           flutter build ios --simulator --debug --no-pub --target=lib/screenshot_main.dart
-          bundle=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' build/ios/iphonesimulator/Runner.app/Info.plist)
-          echo "APP_BUNDLE_ID=$bundle" >> "$GITHUB_ENV"
 
-      - name: Build Duo simulator pose helper
-        if: matrix.device.slug == 'iphone-duo'
-        run: |
-          xcrun --sdk iphonesimulator clang -fobjc-arc -arch arm64 \
-            -mios-simulator-version-min=27.1 -framework Foundation \
-            "-Wl,-sectcreate,__TEXT,__entitlements,$SCREENSHOT_SCRIPTS/duo-pose-entitlements.plist" \
-            "$SCREENSHOT_SCRIPTS/duo-pose.m" -o "$RUNNER_TEMP/duo-pose"
-          codesign -s - -f "$RUNNER_TEMP/duo-pose"
-          swiftc "$SCREENSHOT_SCRIPTS/check-duo-image.swift" -o "$RUNNER_TEMP/check-duo-image"
+      - name: Build temporary UI test target
+        timeout-minutes: 25
+        run: bash "$SCREENSHOT_SCRIPTS/prepare-xctest.sh"
 
       - name: Boot selected simulator
         timeout-minutes: 12
         run: |
-          echo "Booting $DEVICE_NAME ($SIMULATOR_UDID)"
           xcrun simctl bootstatus "$SIMULATOR_UDID" -b | tee diagnostics/boot.log
+          python3 "$SCREENSHOT_SCRIPTS/run-with-timeout.py" 45 xcrun simctl status_bar "$SIMULATOR_UDID" override --time '9:41' --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 100 || true
 
-      - name: Capture portrait and Duo screenshots
-        timeout-minutes: 18
-        run: bash "$SCREENSHOT_SCRIPTS/capture.sh" initial
+      - name: Capture with public XCUIAutomation APIs
+        timeout-minutes: 25
+        run: |
+          xcodebuild test-without-building \
+            -xctestrun "$SCREENSHOT_XCTESTRUN" \
+            -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
+            -parallel-testing-enabled NO \
+            -resultBundlePath "$RUNNER_TEMP/duo-xcui.xcresult" \
+            2>&1 | tee diagnostics/duo-xcui-xctest.log
 
-      - name: Upload portrait screenshots
+      - name: Collect screenshots
         if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ios-screenshots-${{ matrix.device.slug }}-portrait
-          path: screenshots/portrait/
-          overwrite: true
-          compression-level: 0
-          if-no-files-found: warn
-          retention-days: 14
+        timeout-minutes: 3
+        run: bash "$SCREENSHOT_SCRIPTS/collect-xcui-screenshots.sh"
 
-      - name: Prepare landscape orientation test
-        if: matrix.device.slug != 'iphone-duo'
-        run: bash "$SCREENSHOT_SCRIPTS/prepare-xctest.sh"
-
-      - name: Capture landscape screenshots
-        if: matrix.device.slug != 'iphone-duo'
-        timeout-minutes: 30
-        run: bash "$SCREENSHOT_SCRIPTS/capture.sh" landscape
-
-      - name: Upload landscape screenshots
+      - name: Verify all eight Duo screenshots
         if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ios-screenshots-${{ matrix.device.slug }}-landscape
-          path: screenshots/landscape/
-          overwrite: true
-          compression-level: 0
-          if-no-files-found: warn
-          retention-days: 14
-
-      - name: Verify device screenshots
         run: |
           swift "$SCREENSHOT_SCRIPTS/verify-screenshots.swift" "$DEVICE_SLUG"
-          expected=4
-          if [[ "$DEVICE_SLUG" == iphone-duo ]]; then expected=8; fi
-          test "$(find screenshots -type f -name '*.png' | wc -l | tr -d ' ')" -eq "$expected"
+          test "$(find screenshots -type f -name '*.png' | wc -l | tr -d ' ')" -eq 8
+
+      - name: Upload Duo screenshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ios-screenshots-xcui-duo
+          path: artifacts/
+          overwrite: true
+          compression-level: 0
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Upload diagnostics
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ios-screenshot-diagnostics-${{ matrix.device.slug }}
+          name: ios-screenshot-diagnostics-xcui-duo
           path: diagnostics/
           overwrite: true
           if-no-files-found: warn
@@ -161,19 +121,3 @@ jobs:
           if [[ -n "${SIMULATOR_UDID:-}" ]]; then
             xcrun simctl shutdown "$SIMULATOR_UDID" || true
           fi
-
-  merge_screenshots:
-    name: Merge all 20 screenshots
-    needs: capture_ios
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - name: Merge verified device artifacts
-        uses: actions/upload-artifact/merge@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ios-screenshots
-          pattern: ios-screenshots-*
-          separate-directories: false
-          delete-merged: false
-          compression-level: 0
-          retention-days: 14

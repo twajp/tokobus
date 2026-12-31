@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# XCTest is needed only for the physical landscape rotation.
-# App launch and screenshot capture are handled directly by simctl.
+# Build the temporary UI test target for native XCUIAutomation capture.
 mkdir -p ios/ScreenshotUITests
 cp "$SCREENSHOT_SCRIPTS/ScreenshotUITests.swift" ios/ScreenshotUITests/ScreenshotUITests.swift
 
