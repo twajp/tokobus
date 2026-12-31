@@ -1,0 +1,127 @@
+import io
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from PIL import Image
+
+import capture
+
+
+def png(size, color):
+    stream = io.BytesIO()
+    Image.new("RGB", size, color).save(stream, format="PNG")
+    return stream.getvalue()
+
+
+class FakeDriver:
+    """Mock Appium's client API; not a substitute for a simulator run."""
+
+    def __init__(self, displays):
+        self.displays = displays
+        self.panel = displays[0]
+        self.orientation = "PORTRAIT"
+        self.appearance = "light"
+        self.angle = 0
+        self.ids = {100 + i * 17: display for i, display in enumerate(displays)}
+        self.calls = []
+
+    def execute_script(self, command, arguments=None):
+        self.calls.append(command)
+        if command == "mobile: setSimulatedHingeAngle":
+            self.angle = arguments["angle"]
+        elif command == "mobile: getSimulatedHingeAngle":
+            return self.angle
+        elif command == "mobile: listDisplays":
+            return [
+                {"id": key, "metrics": {"widthPixels": value.size[0], "heightPixels": value.size[1]}}
+                for key, value in self.ids.items()
+            ]
+        elif command == "mobile: setAppearance":
+            self.appearance = arguments["style"]
+
+    def update_settings(self, settings):
+        self.panel = self.ids[settings["currentDisplayId"]]
+        assert self.panel.hinge_angle == self.angle
+
+    def terminate_app(self, app_id):
+        pass
+
+    def activate_app(self, app_id):
+        pass
+
+    def query_app_state(self, app_id):
+        return 4
+
+    def get_screenshot_as_png(self):
+        w, h = self.panel.size
+        portrait = self.orientation == "PORTRAIT"
+        if self.panel.hinge_angle == 180:
+            portrait = not portrait
+        return png((w, h) if portrait else (h, w), "white" if self.appearance == "light" else "#222222")
+
+
+class CaptureTests(unittest.TestCase):
+    def test_validation(self):
+        display = capture.Display("test", (40, 80))
+        light = capture.validate(png((40, 80), "white"), display, "portrait")
+        capture.validate(png((40, 80), "#222222"), display, "portrait", light)
+        for bad, theme in [
+            (png((40, 80), "black"), None),
+            (png((80, 40), "white"), None),
+            (png((20, 40), "white"), None),
+            (png((40, 80), "white"), light),
+        ]:
+            with self.assertRaises(ValueError):
+                capture.validate(bad, display, "portrait", theme)
+
+    def test_display_selection_requires_correct_dimensions(self):
+        entries = [
+            {"id": 42, "metrics": {"widthPixels": 2853, "heightPixels": 2007}},
+            {"id": 99, "metrics": {"widthPixels": 1398, "heightPixels": 2034}},
+        ]
+        self.assertEqual(capture.display_id(entries, (1398, 2034)), 99)
+        self.assertEqual(capture.display_id(entries, (2007, 2853)), 42)
+        with self.assertRaises(ValueError):
+            capture.display_id(entries, (1206, 2622))
+
+    def test_all_28_paths(self):
+        cases = [
+            ("ios", "iphone-18-pro"), ("ios", "iphone-18-pro-max"),
+            ("ios", "ipad-pro-13-inch-m5"), ("ios", "iphone-duo"),
+            ("android", "pixel-8"), ("android", "pixel-tablet"),
+        ]
+        count = 0
+        with tempfile.TemporaryDirectory() as temp, patch.object(capture.time, "sleep"):
+            for platform, slug in cases:
+                root = Path(temp) / slug
+                output = root / "screenshots"
+                diagnostics = root / "diagnostics"
+                with patch.object(capture, "OUTPUT", output), patch.object(capture, "DIAGNOSTICS", diagnostics), patch.object(capture, "android_size", return_value=(1600, 2560) if slug == "pixel-tablet" else (1080, 2400)):
+                    displays = capture.displays_for(platform, slug, "emulator-5554")
+                    driver = FakeDriver(displays)
+
+                    def adb_theme(serial, *args):
+                        self.assertEqual(args[:4], ("shell", "cmd", "uimode", "night"))
+                        driver.appearance = "dark" if args[-1] == "yes" else "light"
+                        return ""
+
+                    with patch.object(capture, "adb", side_effect=adb_theme):
+                        capture.capture_all(driver, platform, "emulator-5554", displays)
+                        capture.verify_all(platform, displays)
+                    got = {file.relative_to(output).as_posix() for file in output.rglob("*.png")}
+                    expected = {
+                        f"{platform}/{display.folder}/{orientation}-{appearance}.png"
+                        for display in displays
+                        for orientation in capture.ORIENTATIONS
+                        for appearance in ("light", "dark")
+                    }
+                    self.assertEqual(got, expected)
+                    self.assertEqual("mobile: setSimulatedHingeAngle" in driver.calls, slug == "iphone-duo")
+                    count += len(got)
+        self.assertEqual(count, 28)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,4 +1,4 @@
-name: Capture iOS Screenshots
+name: Capture Mobile Screenshots (Appium)
 
 on:
   workflow_dispatch:
@@ -7,8 +7,8 @@ on:
       - '**'
     paths:
       - .github/workflows/capture_screenshots.yml
-      - .github/scripts/ios-screenshots/**
-      - '!.github/scripts/ios-screenshots/README.md'
+      - .github/scripts/screenshots/**
+      - '!.github/scripts/screenshots/README.md'
 
 permissions:
   contents: read
@@ -20,32 +20,56 @@ defaults:
 env:
   XCODE_VERSION: '27.3'
   IOS_VERSION: '27.3'
-  SCREENSHOT_SCRIPTS: .github/scripts/ios-screenshots
-  SCREENSHOT_TEST_BUNDLE: jp.twa.tokobus.screenshot-tests
+  ANDROID_API_LEVEL: '37'
+  NODE_VERSION: '24.24.0'
+  PYTHON_VERSION: '3.12'
+  APPIUM_VERSION: '4.2.0'
+  XCUITEST_VERSION: '13.17.6'
+  UIAUTOMATOR2_VERSION: '10.13.4'
+  SCREENSHOT_SCRIPTS: .github/scripts/screenshots
 
 jobs:
-  capture_ios:
+  capture:
     name: Capture ${{ matrix.device.name }}
-    runs-on: xcode-27
+    runs-on: ${{ matrix.device.runner }}
     timeout-minutes: 90
     strategy:
       fail-fast: false
-      max-parallel: 2
+      max-parallel: 4
       matrix:
         device:
+          - name: Pixel 8
+            slug: pixel-8
+            platform: android
+            runner: ubuntu-latest
+            profile: pixel_8
+          - name: Pixel Tablet
+            slug: pixel-tablet
+            platform: android
+            runner: ubuntu-latest
+            profile: pixel_tablet
           - name: iPhone 18 Pro
             slug: iphone-18-pro
+            platform: ios
+            runner: xcode-27
             type: com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro
           - name: iPhone 18 Pro Max
             slug: iphone-18-pro-max
+            platform: ios
+            runner: xcode-27
             type: com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro-Max
           - name: iPad Pro 13-inch (M5)
             slug: ipad-pro-13-inch-m5
+            platform: ios
+            runner: xcode-27
             type: com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M5-12GB
           - name: iPhone Duo
             slug: iphone-duo
+            platform: ios
+            runner: xcode-27
             type: com.apple.CoreSimulator.SimDeviceType.iPhone-Duo
     env:
+      SCREENSHOT_PLATFORM: ${{ matrix.device.platform }}
       DEVICE_NAME: ${{ matrix.device.name }}
       DEVICE_SLUG: ${{ matrix.device.slug }}
       DEVICE_TYPE: ${{ matrix.device.type }}
@@ -56,13 +80,17 @@ jobs:
           persist-credentials: false
 
       - name: Set up Xcode
+        if: matrix.device.platform == 'ios'
         uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
         with:
           xcode-version: ${{ env.XCODE_VERSION }}
 
-      - name: Prepare iOS simulator
-        timeout-minutes: 30
-        run: bash "$SCREENSHOT_SCRIPTS/prepare-simulator.sh"
+      - name: Set up Java
+        if: matrix.device.platform == 'android'
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
 
       - name: Set up Flutter
         uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
@@ -71,45 +99,98 @@ jobs:
           flutter-version-file: .fvmrc
           cache: true
 
-      - name: Install dependencies
-        run: flutter pub get --enforce-lockfile
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
 
-      - name: Build screenshot app
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install Appium and platform driver
+        timeout-minutes: 15
         run: |
+          mkdir -p screenshots diagnostics
+          export APPIUM_HOME="$RUNNER_TEMP/appium"
+          echo "APPIUM_HOME=$APPIUM_HOME" >> "$GITHUB_ENV"
+          npm install --global "appium@$APPIUM_VERSION" 2>&1 | tee diagnostics/appium-install.log
+          case "$SCREENSHOT_PLATFORM" in
+            ios) driver="xcuitest@$XCUITEST_VERSION" ;;
+            android) driver="uiautomator2@$UIAUTOMATOR2_VERSION" ;;
+          esac
+          appium driver install "$driver" 2>&1 | tee diagnostics/appium-driver-install.log
+          appium driver list --installed | tee diagnostics/appium-drivers.log
+          python -m pip install -r "$SCREENSHOT_SCRIPTS/requirements.txt"
+
+      - name: Test screenshot validation
+        run: python -m unittest discover -s "$SCREENSHOT_SCRIPTS" -p 'test_*.py'
+
+      - name: Prepare screenshot app
+        run: |
+          flutter pub get --enforce-lockfile
           cp "$SCREENSHOT_SCRIPTS/screenshot_main.dart" lib/screenshot_main.dart
-          flutter build ios --simulator --debug --no-pub --target=lib/screenshot_main.dart
 
-      - name: Build screenshot validator
-        id: validator
-        run: swiftc "$SCREENSHOT_SCRIPTS/verify-screenshots.swift" -o "$RUNNER_TEMP/screenshot-validator"
-
-      - name: Build temporary UI test target
-        timeout-minutes: 25
-        run: bash "$SCREENSHOT_SCRIPTS/prepare-xctest.sh"
-
-      - name: Boot selected simulator
-        timeout-minutes: 12
-        run: |
-          xcrun simctl bootstatus "$SIMULATOR_UDID" -b | tee diagnostics/boot.log
-          python3 "$SCREENSHOT_SCRIPTS/run-with-timeout.py" 45 xcrun simctl status_bar "$SIMULATOR_UDID" override --time '9:41' --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 100 || true
-
-      - name: Capture screenshots
+      - name: Prepare iOS simulator
+        if: matrix.device.platform == 'ios'
         timeout-minutes: 30
-        run: bash "$SCREENSHOT_SCRIPTS/capture.sh"
+        run: bash "$SCREENSHOT_SCRIPTS/prepare-ios-simulator.sh"
 
-      - name: Verify device screenshots
-        if: always() && steps.validator.outcome == 'success'
+      - name: Build iOS screenshot app
+        if: matrix.device.platform == 'ios'
+        timeout-minutes: 25
+        run: flutter build ios --simulator --debug --no-pub --target=lib/screenshot_main.dart
+
+      - name: Boot iOS simulator
+        if: matrix.device.platform == 'ios'
+        timeout-minutes: 12
+        run: xcrun simctl bootstatus "$SIMULATOR_UDID" -b | tee diagnostics/boot.log
+
+      - name: Override iOS status bar
+        if: matrix.device.platform == 'ios'
+        timeout-minutes: 2
+        continue-on-error: true
+        run: xcrun simctl status_bar "$SIMULATOR_UDID" override --time '9:41' --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 100
+
+      - name: Capture iOS screenshots with Appium
+        if: matrix.device.platform == 'ios'
+        timeout-minutes: 35
+        run: python -u "$SCREENSHOT_SCRIPTS/capture.py" 2>&1 | tee diagnostics/capture.log
+
+      - name: Enable KVM
+        if: matrix.device.platform == 'android'
         run: |
-          "$RUNNER_TEMP/screenshot-validator" verify "$DEVICE_SLUG"
-          expected=4
-          if [[ "$DEVICE_SLUG" == iphone-duo ]]; then expected=8; fi
-          test "$(find screenshots -type f -name '*.png' | wc -l | tr -d ' ')" -eq "$expected"
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Build Android screenshot app
+        if: matrix.device.platform == 'android'
+        timeout-minutes: 25
+        run: |
+          sdkmanager --install "platforms;android-$ANDROID_API_LEVEL" "build-tools;37.0.0"
+          flutter build apk --debug --target-platform android-x64 --no-pub --target=lib/screenshot_main.dart
+
+      - name: Capture Android screenshots with Appium
+        if: matrix.device.platform == 'android'
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        timeout-minutes: 40
+        with:
+          api-level: ${{ env.ANDROID_API_LEVEL }}
+          target: google_apis
+          arch: x86_64
+          profile: ${{ matrix.device.profile }}
+          emulator-options: -no-window -gpu swiftshader -no-snapshot -noaudio -no-boot-anim
+          disable-animations: true
+          script: bash -o pipefail -c 'python -u "$SCREENSHOT_SCRIPTS/capture.py" 2>&1 | tee diagnostics/capture.log'
 
       - name: Upload device screenshots
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ios-screenshots-${{ matrix.device.slug }}
+          name: mobile-screenshots-${{ matrix.device.platform }}-${{ matrix.device.slug }}
           path: screenshots/
           overwrite: true
           compression-level: 0
@@ -120,14 +201,14 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ios-screenshot-diagnostics-${{ matrix.device.slug }}
+          name: mobile-screenshot-diagnostics-${{ matrix.device.platform }}-${{ matrix.device.slug }}
           path: diagnostics/
           overwrite: true
           if-no-files-found: warn
           retention-days: 14
 
-      - name: Shut down simulator
-        if: always()
+      - name: Shut down iOS simulator
+        if: always() && matrix.device.platform == 'ios'
         timeout-minutes: 2
         run: |
           if [[ -n "${SIMULATOR_UDID:-}" ]]; then
@@ -135,16 +216,16 @@ jobs:
           fi
 
   merge_screenshots:
-    name: Merge all 20 screenshots
-    needs: capture_ios
+    name: Merge all 28 screenshots
+    needs: capture
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - name: Merge verified device artifacts
         uses: actions/upload-artifact/merge@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ios-screenshots
-          pattern: ios-screenshots-*
+          name: mobile-screenshots
+          pattern: mobile-screenshots-*
           separate-directories: false
           delete-merged: false
           compression-level: 0
