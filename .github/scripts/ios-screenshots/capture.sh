@@ -17,19 +17,13 @@ retry_command() {
   return 1
 }
 
-launch_app() {
-  local appearance=${1:-light}
-  retry_command 75 xcrun simctl ui "$SIMULATOR_UDID" appearance "$appearance" || return 1
-  duo_pose launch || return 1
-  sleep 12
-}
-
 # XCTest is kept alive for the public XCUIHinge and XCUIDevice APIs.
-# Every pose request and acknowledgement uses a new, atomic file.
+# Each host request and acknowledgement uses a new, atomic file.
 test_pid=
 tail_pid=
 control=
 sequence=0
+log="diagnostics/xctest.log"
 
 cleanup() {
   if [[ -n "$test_pid" ]]; then kill "$test_pid" 2>/dev/null || true; fi
@@ -50,45 +44,62 @@ wait_for_control() {
     sleep 2
   done
   echo "::error::XCTest did not become ready"
-  tail -n 100 diagnostics/duo-xcui-xctest.log
+  tail -n 100 "$log"
   return 1
 }
 
-duo_pose() {
+request_xcui() {
   sequence=$((sequence + 1))
   local request="$control/request-$sequence"
   local ack="$control/ack-$sequence"
   local deadline=$((SECONDS + 75))
   printf '%s\n' "$*" > "$request.tmp" || return 1
   mv "$request.tmp" "$request" || return 1
-  echo "Requested native pose: $*"
+  echo "Requested native action: $*"
   while (( SECONDS < deadline )); do
     if [[ -f "$ack" ]]; then return 0; fi
     if ! kill -0 "$test_pid" 2>/dev/null; then break; fi
     sleep 1
   done
   echo "::error::XCTest did not acknowledge $*"
-  tail -n 100 diagnostics/duo-xcui-xctest.log
+  tail -n 100 "$log"
   return 1
 }
 
-# Capture only the requested display. Its dimensions and non-black pixels
-# prove that the physical pose actually changed, not merely the API state.
-duo_probe() {
-  local orientation=$1 display=$2
-  local probe="$RUNNER_TEMP/duo-orientation-probe.png"
-  rm -f "$probe"
-  run_bounded 45 xcrun simctl io "$SIMULATOR_UDID" screenshot --type=png --display="$display" "$probe" &&
-    "$RUNNER_TEMP/check-duo-image" "$probe" "$orientation" "$display"
+launch_app() {
+  local appearance=${1:-light}
+  retry_command 75 xcrun simctl ui "$SIMULATOR_UDID" appearance "$appearance" || return 1
+  request_xcui launch || return 1
+  sleep 12
 }
 
-select_duo_orientation() {
-  local orientation=$1 display=$2 folder=$3
+take_screenshot() {
+  local display=$1 file=$2 timeout=$3
+  local command=(xcrun simctl io "$SIMULATOR_UDID" screenshot --type=png)
+  if [[ "$display" != default ]]; then command+=(--display="$display"); fi
+  rm -f "$file"
+  run_bounded "$timeout" "${command[@]}" "$file"
+}
+
+# Validate pixels, not just the orientation returned by XCUIDevice.
+probe_orientation() {
+  local folder=$1 orientation=$2 display=$3
+  local probe="$RUNNER_TEMP/orientation-probe.png"
+  take_screenshot "$display" "$probe" 45 &&
+    "$RUNNER_TEMP/screenshot-validator" check "$probe" "$folder" "$orientation"
+}
+
+select_orientation() {
+  local folder=$1 orientation=$2 display=$3
   local candidate
   local candidates
-  # Include the logical orientation as a fallback: the inner screen can
-  # be physically quarter-turned relative to the cover.
-  if [[ "$display" == 1 && "$orientation" == portrait ]]; then
+  # Duo's inner screen can be physically quarter-turned relative to the cover.
+  # Preserve the tested candidates and fall back to the logical orientation.
+  if [[ "$display" == default && "$orientation" == portrait ]]; then
+    candidates=(portrait)
+  elif [[ "$display" == default ]]; then
+    candidates=(landscape-left landscape-right)
+  elif [[ "$display" == 1 && "$orientation" == portrait ]]; then
     candidates=(portrait landscape-left landscape-right)
   elif [[ "$display" == 1 && "$orientation" == landscape ]]; then
     candidates=(landscape-left landscape-right portrait)
@@ -97,43 +108,41 @@ select_duo_orientation() {
   else
     candidates=(portrait pud landscape-left landscape-right)
   fi
-  if duo_probe "$orientation" "$display"; then return 0; fi
+  if probe_orientation "$folder" "$orientation" "$display"; then return 0; fi
   for candidate in "${candidates[@]}"; do
-    if duo_pose orientation "$candidate"; then
+    if request_xcui orientation "$candidate"; then
       sleep 7
-      if duo_probe "$orientation" "$display"; then return 0; fi
+      if probe_orientation "$folder" "$orientation" "$display"; then return 0; fi
     fi
   done
-  echo "::error::Duo display $display did not reach $orientation"
-  run_bounded 30 xcrun simctl spawn "$SIMULATOR_UDID" log show --last 10m --style compact --predicate 'process == "SpringBoard" AND eventMessage CONTAINS "currentPose:"' > "diagnostics/duo-${folder##*/}-$orientation-poses.log" 2>&1 || true
+  echo "::error::$folder did not reach $orientation"
+  run_bounded 30 xcrun simctl spawn "$SIMULATOR_UDID" log show --last 10m --style compact --predicate 'process == "SpringBoard" AND eventMessage CONTAINS "currentPose:"' > "diagnostics/${folder##*/}-$orientation-poses.log" 2>&1 || true
   return 1
 }
 
 capture_pair() {
   local folder=$1 orientation=$2 display=$3
   local appearance file temporary attempt
-  local light="screenshots/$orientation/$folder/$orientation-light.png"
+  local light="screenshots/$folder/$orientation-light.png"
   local checks
-  mkdir -p "screenshots/$orientation/$folder" || return 1
+  mkdir -p "screenshots/$folder" || return 1
   for appearance in light dark; do
-    file="screenshots/$orientation/$folder/$orientation-$appearance.png"
-    temporary="$RUNNER_TEMP/duo-$display-$orientation-$appearance.png"
-    checks=("$temporary" "$orientation" "$display")
+    file="screenshots/$folder/$orientation-$appearance.png"
+    temporary="$RUNNER_TEMP/capture-$orientation-$appearance.png"
+    checks=(check "$temporary" "$folder" "$orientation")
     if [[ "$appearance" == dark ]]; then checks+=("$light"); fi
     echo "Capturing $folder/$orientation-$appearance.png"
     retry_command 75 xcrun simctl ui "$SIMULATOR_UDID" appearance "$appearance" || return 1
     for attempt in 1 2 3; do
       if [[ "$attempt" == 3 ]]; then
-        # An app relaunch inherits the selected system appearance if the
-        # running scene has not refreshed after a theme change.
+        # Relaunch if an existing app scene did not adopt the system theme.
         launch_app "$appearance" || return 1
-        select_duo_orientation "$orientation" "$display" "$folder" || return 1
+        select_orientation "$folder" "$orientation" "$display" || return 1
       else
         sleep 5
       fi
-      rm -f "$temporary"
-      if run_bounded 75 xcrun simctl io "$SIMULATOR_UDID" screenshot --type=png --display="$display" "$temporary" &&
-         "$RUNNER_TEMP/check-duo-image" "${checks[@]}"; then
+      if take_screenshot "$display" "$temporary" 75 &&
+         "$RUNNER_TEMP/screenshot-validator" "${checks[@]}"; then
         mv -f "$temporary" "$file" || return 1
         break
       fi
@@ -144,15 +153,19 @@ capture_pair() {
   done
 }
 
-capture_duo_display() {
-  local folder=$1 display=$2 angle=$3
+capture_panel() {
+  local folder=$1 display=$2 angle=${3:-}
   local orientation failed=0
-  duo_pose hinge "$angle" || return 1
-  sleep 8
+  if [[ -n "$angle" ]]; then
+    request_xcui hinge "$angle" || return 1
+    sleep 8
+  fi
   launch_app light || return 1
-  run_bounded 30 xcrun simctl io "$SIMULATOR_UDID" enumerate | tee "diagnostics/displays-${folder##*/}.log" || true
+  if [[ "$display" != default ]]; then
+    run_bounded 30 xcrun simctl io "$SIMULATOR_UDID" enumerate | tee "diagnostics/displays-${folder##*/}.log" || true
+  fi
   for orientation in portrait landscape; do
-    if select_duo_orientation "$orientation" "$display" "$folder" &&
+    if select_orientation "$folder" "$orientation" "$display" &&
        capture_pair "$folder" "$orientation" "$display"; then
       echo "Verified capture: $folder $orientation"
     else
@@ -162,28 +175,32 @@ capture_duo_display() {
   return "$failed"
 }
 
-echo "Starting native XCTest pose controller"
-: > diagnostics/duo-xcui-xctest.log
-tail -n +1 -F diagnostics/duo-xcui-xctest.log &
+echo "Starting native XCTest controller"
+: > "$log"
+tail -n +1 -F "$log" &
 tail_pid=$!
 xcodebuild test-without-building \
   -xctestrun "$SCREENSHOT_XCTESTRUN" \
   -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
   -parallel-testing-enabled NO \
-  -resultBundlePath "$RUNNER_TEMP/duo-xcui.xcresult" \
-  > diagnostics/duo-xcui-xctest.log 2>&1 &
+  -resultBundlePath "$RUNNER_TEMP/screenshot.xcresult" \
+  > "$log" 2>&1 &
 test_pid=$!
 
 wait_for_control
 failed=0
-capture_duo_display "$DEVICE_SLUG/outer" 1 0 || failed=1
-capture_duo_display "$DEVICE_SLUG/inner" 3 180 || failed=1
-if ! duo_pose finish; then
+if [[ "$DEVICE_SLUG" == iphone-duo ]]; then
+  capture_panel "$DEVICE_SLUG/outer" 1 0 || failed=1
+  capture_panel "$DEVICE_SLUG/inner" 3 180 || failed=1
+else
+  capture_panel "$DEVICE_SLUG" default || failed=1
+fi
+if ! request_xcui finish; then
   failed=1
   kill "$test_pid" 2>/dev/null || true
 fi
 if ! wait "$test_pid"; then
-  tail -n 100 diagnostics/duo-xcui-xctest.log
+  tail -n 100 "$log"
   failed=1
 fi
 test_pid=

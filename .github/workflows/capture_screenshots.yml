@@ -1,10 +1,10 @@
-name: Capture iOS Screenshots (XCUIAutomation Experiment)
+name: Capture iOS Screenshots
 
 on:
   workflow_dispatch:
   push:
     branches:
-      - experiment/ios-screenshots-xcui
+      - '**'
     paths:
       - .github/workflows/capture_screenshots.yml
       - .github/scripts/ios-screenshots/**
@@ -24,14 +24,31 @@ env:
   SCREENSHOT_TEST_BUNDLE: jp.twa.tokobus.screenshot-tests
 
 jobs:
-  capture_duo:
-    name: Capture iPhone Duo using XCUIAutomation
+  capture_ios:
+    name: Capture ${{ matrix.device.name }}
     runs-on: xcode-27
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        device:
+          - name: iPhone 18 Pro
+            slug: iphone-18-pro
+            type: com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro
+          - name: iPhone 18 Pro Max
+            slug: iphone-18-pro-max
+            type: com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro-Max
+          - name: iPad Pro 13-inch (M5)
+            slug: ipad-pro-13-inch-m5
+            type: com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M5-12GB
+          - name: iPhone Duo
+            slug: iphone-duo
+            type: com.apple.CoreSimulator.SimDeviceType.iPhone-Duo
     env:
-      DEVICE_NAME: iPhone Duo
-      DEVICE_SLUG: iphone-duo
-      DEVICE_TYPE: com.apple.CoreSimulator.SimDeviceType.iPhone-Duo
+      DEVICE_NAME: ${{ matrix.device.name }}
+      DEVICE_SLUG: ${{ matrix.device.slug }}
+      DEVICE_TYPE: ${{ matrix.device.type }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -61,7 +78,10 @@ jobs:
         run: |
           cp "$SCREENSHOT_SCRIPTS/screenshot_main.dart" lib/screenshot_main.dart
           flutter build ios --simulator --debug --no-pub --target=lib/screenshot_main.dart
-          swiftc "$SCREENSHOT_SCRIPTS/check-duo-image.swift" -o "$RUNNER_TEMP/check-duo-image"
+
+      - name: Build screenshot validator
+        id: validator
+        run: swiftc "$SCREENSHOT_SCRIPTS/verify-screenshots.swift" -o "$RUNNER_TEMP/screenshot-validator"
 
       - name: Build temporary UI test target
         timeout-minutes: 25
@@ -73,27 +93,24 @@ jobs:
           xcrun simctl bootstatus "$SIMULATOR_UDID" -b | tee diagnostics/boot.log
           python3 "$SCREENSHOT_SCRIPTS/run-with-timeout.py" 45 xcrun simctl status_bar "$SIMULATOR_UDID" override --time '9:41' --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 100 || true
 
-      - name: Capture with public XCUIAutomation and simctl
+      - name: Capture screenshots
         timeout-minutes: 30
         run: bash "$SCREENSHOT_SCRIPTS/capture.sh"
 
-      - name: Collect screenshots
-        if: always()
-        timeout-minutes: 3
-        run: bash "$SCREENSHOT_SCRIPTS/collect-xcui-screenshots.sh"
-
-      - name: Verify all eight Duo screenshots
-        if: always()
+      - name: Verify device screenshots
+        if: always() && steps.validator.outcome == 'success'
         run: |
-          swift "$SCREENSHOT_SCRIPTS/verify-screenshots.swift" "$DEVICE_SLUG"
-          test "$(find screenshots -type f -name '*.png' | wc -l | tr -d ' ')" -eq 8
+          "$RUNNER_TEMP/screenshot-validator" verify "$DEVICE_SLUG"
+          expected=4
+          if [[ "$DEVICE_SLUG" == iphone-duo ]]; then expected=8; fi
+          test "$(find screenshots -type f -name '*.png' | wc -l | tr -d ' ')" -eq "$expected"
 
-      - name: Upload Duo screenshots
+      - name: Upload device screenshots
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ios-screenshots-xcui-duo
-          path: artifacts/
+          name: ios-screenshots-${{ matrix.device.slug }}
+          path: screenshots/
           overwrite: true
           compression-level: 0
           if-no-files-found: warn
@@ -103,7 +120,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ios-screenshot-diagnostics-xcui-duo
+          name: ios-screenshot-diagnostics-${{ matrix.device.slug }}
           path: diagnostics/
           overwrite: true
           if-no-files-found: warn
@@ -116,3 +133,19 @@ jobs:
           if [[ -n "${SIMULATOR_UDID:-}" ]]; then
             xcrun simctl shutdown "$SIMULATOR_UDID" || true
           fi
+
+  merge_screenshots:
+    name: Merge all 20 screenshots
+    needs: capture_ios
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Merge verified device artifacts
+        uses: actions/upload-artifact/merge@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ios-screenshots
+          pattern: ios-screenshots-*
+          separate-directories: false
+          delete-merged: false
+          compression-level: 0
+          retention-days: 14

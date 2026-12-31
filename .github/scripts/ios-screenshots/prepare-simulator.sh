@@ -14,12 +14,13 @@ select_device() {
     [.runtimes[] | select(.isAvailable and
       (.version == $version or .version == ($version + ".0")) and
       (.identifier | startswith("com.apple.CoreSimulator.SimRuntime.iOS-")))]
-    | sort_by(if (.identifier | endswith("-iPhone19-4")) then 0 else 1 end)
     | .[].identifier') || return 1
 
   while IFS= read -r runtime; do
     [[ -n "$runtime" ]] || continue
-    udid=$(xcrun simctl list devices available -j | jq -r       --arg runtime "$runtime" --arg name "$DEVICE_NAME" --arg type "$DEVICE_TYPE"       'first(.devices[$runtime][]? | select(.name == $name or .deviceTypeIdentifier == $type) | .udid) // empty') || continue
+    udid=$(xcrun simctl list devices available -j | jq -r \
+      --arg runtime "$runtime" --arg name "$DEVICE_NAME" --arg type "$DEVICE_TYPE" \
+      'first(.devices[$runtime][]? | select(.name == $name or .deviceTypeIdentifier == $type) | .udid) // empty') || continue
     if [[ -z "$udid" ]]; then
       udid=$(xcrun simctl create "$DEVICE_NAME" "$DEVICE_TYPE" "$runtime") || continue
     fi

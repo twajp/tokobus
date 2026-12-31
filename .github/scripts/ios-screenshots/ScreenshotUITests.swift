@@ -15,7 +15,6 @@ final class ScreenshotUITests: XCTestCase {
         let app = XCUIApplication(bundleIdentifier: "jp.twa.TokoBus")
         app.launchArguments = ["-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP"]
         app.launch()
-        let hinge = try XCTUnwrap(device.hinge, "XCUIAutomation did not expose a Duo hinge")
 
         let control = try FileManager.default.url(
             for: .documentDirectory, in: .userDomainMask,
@@ -47,6 +46,7 @@ final class ScreenshotUITests: XCTestCase {
                     XCTFail("Invalid hinge request: \(command)")
                     return
                 }
+                let hinge = try XCTUnwrap(device.hinge, "XCUIAutomation did not expose a Duo hinge")
                 hinge.angle = command[1] == "0" ? 0 : .pi
                 print("Requested hinge angle \(command[1])")
             case "orientation":
