@@ -142,7 +142,7 @@ def prepare_duo(driver, display: Display) -> int:
             continue
         driver.update_settings({"currentDisplayId": target})
         print(f"Selected {display.folder} (display {target})", flush=True)
-        return target
+        return target  # TODO(appium-duo-resolution): Return ID only for the workaround.
     raise RuntimeError(f"Could not identify {display.folder}")
 
 
@@ -181,10 +181,21 @@ def orientation_candidates(display: Display, target: str) -> tuple[str, ...]:
 
 def preserve_duo_native_resolution(data: bytes, serial: str, display: Display,
                                    selected_display: int) -> bytes:
-    # WDA returned 2006x2852 for the 2007x2853 inner display in the first CI run.
-    # Keep Appium as the primary capture API, but obtain the unmodified native PNG
-    # for precisely that observed rounding case. Other discrepancies still fail
-    # the existing strict image validation.
+    # TODO(appium-duo-resolution): Temporary workaround for XCUITest driver
+    # 13.17.6 / WebDriverAgent returning 2006x2852 instead of 2007x2853 pixels
+    # on the Duo inner display. App Store Connect requires the native size.
+    # Remove only after the updated driver returns 2007x2853 (portrait) and
+    # 2853x2007 (landscape) in all four light/dark cases without simctl.
+    #
+    # Removal checklist (search for "appium-duo-resolution"):
+    # - Delete this helper and its marked call in capture_variant().
+    # - Remove the selected_display parameter/plumbing from capture_variant()
+    #   and capture_all(); prepare_duo() need not return the display ID anymore.
+    # - Remove the tempfile import and test_duo_inner_native_resolution_fallback.
+    # Keep prepare_duo()'s display selection and validate()'s exact-size checks.
+    #
+    # Only the observed one-pixel rounding case is eligible for native capture.
+    # Do not resize or pad the image, or relax the strict resolution validation.
     if display.folder != "iphone-duo/inner":
         return data
     with Image.open(io.BytesIO(data)) as image:
@@ -221,6 +232,7 @@ def capture_variant(driver, platform: str, serial: str, display: Display,
                     time.sleep(6)
                     # Capture through Appium first. Never rotate, resize or crop.
                     data = driver.get_screenshot_as_png()
+                    # TODO(appium-duo-resolution): Remove this fallback block after the upstream fix.
                     if platform == "ios" and selected_display is not None:
                         data = preserve_duo_native_resolution(data, serial, display, selected_display)
                     metrics = validate(data, display, orientation, light)
@@ -246,6 +258,7 @@ def capture_variant(driver, platform: str, serial: str, display: Display,
 def capture_all(driver, platform: str, serial: str, displays: list[Display]) -> None:
     failures = []
     for display in displays:
+        # TODO(appium-duo-resolution): Remove ID plumbing with the fallback.
         selected_display = None
         if display.hinge_angle is not None:
             try:

@@ -25,7 +25,7 @@ android/
   pixel-tablet/
 ```
 
-各画面のフォルダには `portrait-light.png`、`portrait-dark.png`、`landscape-light.png`、`landscape-dark.png` が入る。元のPNGを加工せず保存する。Duo内側について、Appiumがネイティブ解像度より縦横とも1px小さい画像を返す既知のケースに限り、同じディスプレイを `simctl` で撮影し直す。解像度の検証は緩和しない。各機種の画像と診断ログも個別に保持するため、一部のジョブが失敗しても取得済み画像を確認できる。
+各画面のフォルダには `portrait-light.png`、`portrait-dark.png`、`landscape-light.png`、`landscape-dark.png` が入る。元のPNGを加工せず保存する。Duo内側について、Appiumがネイティブ解像度より縦横とも1px小さい画像を返す既知のケースに限り、同じディスプレイを `simctl` で撮影し直す。解像度の検証は緩和しない。 上流のXCUITestドライバー/WebDriverAgentが内側4枚すべてを正しいサイズで返すようになったら、`capture.py` の `TODO(appium-duo-resolution)` に記載した手順に従って回避処理と対応するテストを削除する。各機種の画像と診断ログも個別に保持するため、一部のジョブが失敗しても取得済み画像を確認できる。
 
 ## 実装
 

@@ -170,6 +170,11 @@ jobs:
         if: matrix.device.platform == 'android'
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         timeout-minutes: 60
+        env:
+          # Jetifier needs more than the project's 1536 MiB heap for the x86_64
+          # Flutter debug engine. Apply this only to the CI screenshot build.
+          # Stop the Gradle daemon after the build, before the emulator starts.
+          GRADLE_OPTS: -Dorg.gradle.jvmargs=-Xmx4g -Dorg.gradle.workers.max=2 -Dorg.gradle.daemon=false
         with:
           api-level: ${{ env.ANDROID_API_LEVEL }}
           target: google_apis

@@ -86,6 +86,7 @@ class CaptureTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             capture.display_id(entries, (1206, 2622))
 
+    # TODO(appium-duo-resolution): Remove this test when the workaround is deleted.
     def test_duo_inner_native_resolution_fallback(self):
         display = capture.Display("iphone-duo/inner", (2007, 2853), 180)
         for orientation, rounded_size, native_size in [
