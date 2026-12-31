@@ -1,6 +1,6 @@
 # Mobile screenshots
 
-GitHub Actions の [Capture Mobile Screenshots](../../workflows/capture_screenshots.yml) を手動実行する。ワークフロー・撮影スクリプト変更時にも自動実行する（README のみの変更、通常のアプリ変更・タグ作成は対象外）。
+GitHub Actions の [Capture Mobile Screenshots](../../workflows/capture-screenshots.yml) を手動実行する。ワークフロー・撮影スクリプト変更時にも自動実行する（README のみの変更、通常のアプリ変更・タグ作成は対象外）。
 
 ## 撮影対象
 
@@ -35,10 +35,8 @@ android/
 
 | ファイル | 役割 |
 | --- | --- |
-| `capture.py` | 撮影の実行、リトライ、保存、枚数・パスの最終検証 |
-| `appium_session.py` | ローカルAppiumサーバー・ドライバーの起動、セッション管理、終了 |
+| `capture.py` | Appiumセッション管理、撮影、リトライ、画像検証、保存 |
 | `devices.py` | 端末・画面の選択、回転、テーマ・ステータスバーの設定、Duoの対応 |
-| `image_validation.py` | PNG形式、解像度、向き、黒画面、ライト・ダークの差の検証 |
 | `prepare-ios-simulator.sh` | iOSランタイム・シミュレーターの準備 |
 | `screenshot_main.dart` | 撮影専用エントリーポイント（CI実行時のみ使用） |
 | `requirements.txt` | Python依存関係の固定 |
@@ -55,7 +53,7 @@ python -m unittest discover -s .github/scripts/screenshots -p 'test_*.py'
 - Android：ADBで取得した物理解像度から標準の向きを判定する。横向きが標準の端末（Pixel Tabletなど）にも対応する。テーマはローカルADBの `cmd uimode night` で切り替える。
 - iOS：ステータスバーはAppiumセッション開始後に `simctl status_bar` で統一する。設定に失敗した場合は警告を記録し、撮影を続行する。
 
-撮影したPNGは加工せず保存し、解像度・向きの検証は緩和しない。画像検証は表示品質そのものを判定するものではない。
+各PNGの形式・解像度・向き・明暗を保存前に検証し、最後にパスと枚数を確認する。PNGは加工しない。画像検証は表示品質そのものを判定するものではない。
 
 Android SDK・エミュレーターの管理はAndroid Emulator Runnerに任せる。Appium、各ドライバー、Xcode、Android APIレベルはワークフローで固定する。アプリ本体とリリース用の署名設定は変更しない。
 

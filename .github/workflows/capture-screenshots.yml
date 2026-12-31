@@ -6,7 +6,7 @@ on:
     branches:
       - '**'
     paths:
-      - .github/workflows/capture_screenshots.yml
+      - .github/workflows/capture-screenshots.yml
       - .github/scripts/screenshots/**
       - '!.github/scripts/screenshots/README.md'
 
@@ -29,7 +29,7 @@ env:
   SCREENSHOT_SCRIPTS: .github/scripts/screenshots
 
 jobs:
-  validate:
+  test-scripts:
     name: Test screenshot scripts
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -50,8 +50,8 @@ jobs:
       - name: Run unit tests
         run: python -m unittest discover -s "$SCREENSHOT_SCRIPTS" -p 'test_*.py'
 
-  capture:
-    needs: validate
+  capture-screenshots:
+    needs: test-scripts
     name: Capture ${{ matrix.device.name }}
     runs-on: ${{ matrix.device.runner }}
     timeout-minutes: 90
@@ -228,9 +228,9 @@ jobs:
             xcrun simctl shutdown "$SIMULATOR_UDID" || true
           fi
 
-  merge_screenshots:
+  merge-screenshots:
     name: Merge screenshots
-    needs: capture
+    needs: capture-screenshots
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

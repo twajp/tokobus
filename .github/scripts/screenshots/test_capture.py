@@ -1,5 +1,5 @@
-import contextlib
 import io
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -7,10 +7,9 @@ from unittest.mock import Mock, patch
 
 from PIL import Image
 
-import appium_session
 import capture
 import devices
-from image_validation import validate
+from capture import validate
 
 
 def png(size, color):
@@ -68,24 +67,31 @@ class FakeDriver:
 
 class CaptureTests(unittest.TestCase):
     def test_appium_session_quits_on_capture_failure(self):
-        driver = Mock()
-        app_path = Path("Runner.app")
-        log_path = Path("appium.log")
-        args = ("ios", "simulator-uuid", "iPhone Duo", app_path)
-        with patch.object(appium_session, "appium_server", return_value=contextlib.nullcontext()) as server:
-            with patch.object(appium_session, "create_driver", return_value=driver) as create:
-                with self.assertRaisesRegex(RuntimeError, "capture failed"):
-                    with appium_session.appium_session(*args, log_path) as session:
-                        self.assertIs(session, driver)
-                        raise RuntimeError("capture failed")
-                server.assert_called_once_with(log_path)
-                create.assert_called_once_with(*args)
-                driver.quit.assert_called_once()
+        service, driver = Mock(), Mock()
+        module = Mock(AppiumService=Mock(return_value=service))
+        args = ("ios", "simulator-uuid", "iPhone Duo", Path("Runner.app"))
+        with tempfile.TemporaryDirectory() as directory:
+            log_path = Path(directory) / "appium.log"
+            with patch.dict(sys.modules, {"appium.webdriver.appium_service": module}):
+                with patch.object(capture, "create_driver", return_value=driver) as create:
+                    with self.assertRaisesRegex(RuntimeError, "capture failed"):
+                        with capture.appium_session(*args, log_path) as session:
+                            self.assertIs(session, driver)
+                            raise RuntimeError("capture failed")
+                    service.start.assert_called_once()
+                    self.assertEqual(
+                        service.start.call_args.kwargs["args"][:4],
+                        ["--address", "127.0.0.1", "--port", "4723"],
+                    )
+                    create.assert_called_once_with(*args)
+                    driver.quit.assert_called_once()
+                    service.stop.assert_called_once_with(timeout=15)
 
     def test_validation(self):
         display = devices.Display("test", (40, 80))
         light = validate(png((40, 80), "white"), display, "portrait")
-        validate(png((40, 80), "#222222"), display, "portrait", light)
+        self.assertEqual(light, 1.0)
+        self.assertAlmostEqual(validate(png((40, 80), "#222222"), display, "portrait", light), 34 / 255)
         for bad, theme in [
             (png((40, 80), "black"), None),
             (png((80, 40), "white"), None),
@@ -178,6 +184,12 @@ class CaptureTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     validate(invalid, display, orientation)
 
+    def test_verify_paths_rejects_incomplete_output(self):
+        display = devices.Display("phone", (40, 80))
+        with tempfile.TemporaryDirectory() as directory, patch.object(capture, "OUTPUT", Path(directory)):
+            with self.assertRaisesRegex(RuntimeError, "Missing:"):
+                capture.verify_paths("android", [display])
+
     def test_all_28_paths(self):
         cases = [
             ("ios", "iphone-18-pro"), ("ios", "iphone-18-pro-max"),
@@ -203,7 +215,7 @@ class CaptureTests(unittest.TestCase):
 
                     with patch.object(devices, "adb", side_effect=adb_theme):
                         capture.capture_all(driver, platform, "emulator-5554", displays)
-                        capture.verify_all(platform, displays)
+                        capture.verify_paths(platform, displays)
                     got = {file.relative_to(output).as_posix() for file in output.rglob("*.png")}
                     expected = {
                         f"{platform}/{display.folder}/{orientation}-{appearance}.png"

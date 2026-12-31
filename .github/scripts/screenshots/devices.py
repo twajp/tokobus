@@ -124,23 +124,18 @@ def override_ios_status_bar(serial: str) -> None:
         print("iOS status bar override completed", flush=True)
 
 
-def set_theme(driver, platform: str, serial: str, appearance: str) -> None:
+def prepare_appearance(driver, platform: str, serial: str, appearance: str) -> None:
+    app_id = IOS_APP if platform == "ios" else ANDROID_APP
     if platform == "ios":
         driver.execute_script("mobile: setAppearance", {"style": appearance})
-    else:
-        # UiAutomator2 does not expose a dedicated theme command. Use local ADB,
-        # not Appium's insecure remote-shell extension.
-        adb(serial, "shell", "cmd", "uimode", "night", "yes" if appearance == "dark" else "no")
-
-
-def relaunch(driver, platform: str) -> None:
-    app_id = IOS_APP if platform == "ios" else ANDROID_APP
-    driver.terminate_app(app_id)
-    if platform == "ios":
+        driver.terminate_app(app_id)
         driver.execute_script("mobile: launchApp", {
             "bundleId": app_id, "arguments": IOS_ARGUMENTS, "asAppUnderTest": True,
         })
     else:
+        # Use local ADB rather than Appium's insecure remote-shell extension.
+        adb(serial, "shell", "cmd", "uimode", "night", "yes" if appearance == "dark" else "no")
+        driver.terminate_app(app_id)
         driver.activate_app(app_id)
     time.sleep(8)
     if int(driver.query_app_state(app_id)) != 4:
@@ -150,16 +145,11 @@ def relaunch(driver, platform: str) -> None:
 def orientation_candidates(display: Display, target: str) -> tuple[str, ...]:
     requested = target.upper()
     opposite = "LANDSCAPE" if requested == "PORTRAIT" else "PORTRAIT"
-    if display.android_natural_landscape:
-        # UiAutomator2's rotation is relative to the natural orientation.
-        # On landscape-native devices (e.g. Pixel Tablet), try the opposite
-        # command first. Validation always checks the actual PNG orientation.
+    # Landscape-native Android devices and Duo's inner display may report
+    # the opposite orientation. Always validate the actual PNG dimensions.
+    if display.android_natural_landscape or display.hinge_angle == 180:
         return (opposite, requested)
-    if display.hinge_angle is None:
-        return (requested,)
-    # Duo's inner panel may report an
-    # orientation quarter-turned relative to its physical screenshot.
-    return (opposite, requested) if display.hinge_angle == 180 else (requested, opposite)
+    return (requested, opposite) if display.hinge_angle is not None else (requested,)
 
 
 def preserve_duo_native_resolution(data: bytes, serial: str, display: Display,
