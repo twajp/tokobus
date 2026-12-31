@@ -148,12 +148,6 @@ jobs:
         timeout-minutes: 12
         run: xcrun simctl bootstatus "$SIMULATOR_UDID" -b | tee diagnostics/boot.log
 
-      - name: Override iOS status bar
-        if: matrix.device.platform == 'ios'
-        timeout-minutes: 2
-        continue-on-error: true
-        run: xcrun simctl status_bar "$SIMULATOR_UDID" override --time '9:41' --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 100
-
       - name: Capture iOS screenshots with Appium
         if: matrix.device.platform == 'ios'
         timeout-minutes: 35

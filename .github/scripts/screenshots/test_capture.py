@@ -87,6 +87,27 @@ class CaptureTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             capture.display_id(entries, (1206, 2622))
 
+    def test_ios_status_bar_override(self):
+        with patch.object(capture.subprocess, "run") as command:
+            capture.override_ios_status_bar("simulator-uuid")
+            command.assert_called_once_with(
+                ["xcrun", "simctl", "status_bar", "simulator-uuid", "override",
+                 "--time", "9:41", "--dataNetwork", "wifi", "--wifiMode", "active",
+                 "--wifiBars", "3", "--cellularMode", "active", "--cellularBars", "4",
+                 "--batteryState", "discharging", "--batteryLevel", "100"],
+                check=True, timeout=90,
+            )
+
+    def test_ios_status_bar_override_failure_is_nonfatal(self):
+        for error in (
+            capture.subprocess.TimeoutExpired("simctl", 90),
+            capture.subprocess.CalledProcessError(1, "simctl"),
+            OSError("simctl unavailable"),
+        ):
+            with self.subTest(error=error), patch.object(capture.subprocess, "run", side_effect=error), patch("builtins.print") as log:
+                capture.override_ios_status_bar("simulator-uuid")
+                self.assertIn("::warning::iOS status bar override failed", log.call_args.args[0])
+
     def test_android_natural_orientation(self):
         with patch.object(capture, "adb", return_value="Physical size: 1080x2400") as adb:
             phone = capture.android_display("emulator-5554", "pixel-8")

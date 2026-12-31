@@ -29,7 +29,7 @@ android/
 
 ## 実装
 
-- `capture.py`：公式Appium Python Clientでセッションを開始し、アプリ起動・回転・撮影を共通化する。Duoの開閉と画面選択にはXCUITestドライバーの `mobile: setSimulatedHingeAngle`・`mobile: getSimulatedHingeAngle`・`mobile: listDisplays`・`currentDisplayId` を使う。ディスプレイのIDは固定せず、解像度から選択する。iOSの明暗切替はAppium、AndroidはローカルADBの `cmd uimode night` を使う。Appiumのリモートシェル機能は有効にしない。
+- `capture.py`：公式Appium Python Clientでセッションを開始し、アプリ起動・回転・撮影を共通化する。Duoの開閉と画面選択にはXCUITestドライバーの `mobile: setSimulatedHingeAngle`・`mobile: getSimulatedHingeAngle`・`mobile: listDisplays`・`currentDisplayId` を使う。ディスプレイのIDは固定せず、解像度から選択する。iOSの明暗切替はAppium、AndroidはローカルADBの `cmd uimode night` を使う。Appiumのリモートシェル機能は有効にしない。iOSのステータスバー（9:41、バッテリー100%など）はAppiumセッション開始後に `simctl status_bar` で統一する。90秒以内に完了しない場合などは警告を記録して撮影を続ける。
 - `prepare-ios-simulator.sh`：指定のiOSランタイムと対応機種を準備する。AndroidのSDK準備・起動・終了はAndroid Emulator Runnerに任せる。APKのビルドはSDK準備後、エミュレーター起動前のフックで実行する。API 37のSDKパッケージ識別子は `37.0`。
 - `screenshot_main.dart`：CI専用エントリーポイント。本番の向き制限と初回案内を回避し、システムのテーマ設定に従う。ランナー上でのみ `lib/` にコピーする。
 - `requirements.txt`：Appiumクライアントと画像検証用Pillowの直接依存バージョン。

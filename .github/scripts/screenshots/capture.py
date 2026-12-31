@@ -151,6 +151,24 @@ def prepare_duo(driver, display: Display) -> int:
     raise RuntimeError(f"Could not identify {display.folder}")
 
 
+def override_ios_status_bar(serial: str) -> None:
+    # Apply this after Appium has launched the app. bootstatus alone does not
+    # ensure SpringBoard is ready to handle status_bar on all simulators.
+    # A cosmetic override must not prevent otherwise valid screenshots.
+    try:
+        subprocess.run(
+            ["xcrun", "simctl", "status_bar", serial, "override",
+             "--time", "9:41", "--dataNetwork", "wifi", "--wifiMode", "active",
+             "--wifiBars", "3", "--cellularMode", "active", "--cellularBars", "4",
+             "--batteryState", "discharging", "--batteryLevel", "100"],
+            check=True, timeout=90,
+        )
+    except (subprocess.SubprocessError, OSError) as exc:
+        print(f"::warning::iOS status bar override failed; continuing with the default status bar: {exc}", flush=True)
+    else:
+        print("iOS status bar override completed", flush=True)
+
+
 def set_theme(driver, platform: str, serial: str, appearance: str) -> None:
     if platform == "ios":
         driver.execute_script("mobile: setAppearance", {"style": appearance})
@@ -393,6 +411,8 @@ def main() -> None:
     with appium_server():
         driver = create_driver(platform, serial, os.environ["DEVICE_NAME"], app_path)
         try:
+            if platform == "ios":
+                override_ios_status_bar(serial)
             capture_all(driver, platform, serial, displays)
             verify_all(platform, displays)
         finally:
