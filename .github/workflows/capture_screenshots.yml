@@ -61,6 +61,7 @@ jobs:
         run: |
           cp "$SCREENSHOT_SCRIPTS/screenshot_main.dart" lib/screenshot_main.dart
           flutter build ios --simulator --debug --no-pub --target=lib/screenshot_main.dart
+          swiftc "$SCREENSHOT_SCRIPTS/check-duo-image.swift" -o "$RUNNER_TEMP/check-duo-image"
 
       - name: Build temporary UI test target
         timeout-minutes: 25
@@ -72,15 +73,9 @@ jobs:
           xcrun simctl bootstatus "$SIMULATOR_UDID" -b | tee diagnostics/boot.log
           python3 "$SCREENSHOT_SCRIPTS/run-with-timeout.py" 45 xcrun simctl status_bar "$SIMULATOR_UDID" override --time '9:41' --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 100 || true
 
-      - name: Capture with public XCUIAutomation APIs
-        timeout-minutes: 25
-        run: |
-          xcodebuild test-without-building \
-            -xctestrun "$SCREENSHOT_XCTESTRUN" \
-            -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
-            -parallel-testing-enabled NO \
-            -resultBundlePath "$RUNNER_TEMP/duo-xcui.xcresult" \
-            2>&1 | tee diagnostics/duo-xcui-xctest.log
+      - name: Capture with public XCUIAutomation and simctl
+        timeout-minutes: 30
+        run: bash "$SCREENSHOT_SCRIPTS/capture.sh"
 
       - name: Collect screenshots
         if: always()
